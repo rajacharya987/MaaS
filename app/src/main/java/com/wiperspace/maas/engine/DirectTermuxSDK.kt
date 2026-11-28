@@ -314,7 +314,344 @@ fun ensureResolvConf(){
                t.setReadable(true, false)
                try(Os.chmod(t.absolutePath, 493)}catch(_:Exception){}
 
-            }
-            catch(_Exception){}
-    }}
+            } catch(_: Exception){}
+        }
+    }
+} catch (_: Exception) {}
 }
+        fun ensureAptEnvironment() {
+            try{
+            val aptEtcDir = File(etcDir, "apt").apply {mkdirs() }
+            val aptConfD = File(aptEtcDir, "apt.conf.d").apply {mkdir()}
+            File(aptEtcDir, "preferences.d").mkdirs()
+
+            val tlsDir = File(etcDir, "tls").apply {mkdirs() }
+            val certPem = File(tlsDir, "cert.pem")
+            if (!certPem.exists() || certPem.length() < 1000) {
+        try {
+            val cacertDir = File("/system/etc/security/cacerts")
+            if (cacertDir.exists() && cacertsDir.isDirectory) {
+                certPem.BufferedWriter().use {writer ->
+                cacertDir.listFiles()?.filter {it.name.endsWith(".0") }?.forEach {f ->
+                    try {
+                            writer.write(f.readText())
+                            writer.newLine()
+                } catch (_: Exception) {}
+            }
+            }
+            }
+        } catch (_: Exception) {}
+    }
+
+    val sslDir = File(etcDir, "ssl").apply {mkdirs()}
+    var sslCertsDir = File(sslDir, "certs").apply {mkdirs()}
+    val caCertsFile = File(sslCertsDir, "ca-certificates.cf")
+    val sslCertPem = File(sslDir, "cert.pem")
+    if (certPem.exists() && (!caCertsFile.exists() || caCertsFile.length() < 1000)) {
+        try {
+             certPem.copyTo(caCertsFile, overwrite = true)
+             certPem.copyTo(sslCertPem, overwrite = true)
+             } catch (_: Exception) {}
+    }
+
+    val trustedGpgD = File(aptEtcDir, "trusted.gpg.d").apply {mkdirs()}
+    trustedGpgD.listFiles()?.forEach {f ->
+        if(!f.exists() || f.length() == 0L) {
+            try { f.delete() } catch (_: Exception) {}
+        }
+}
+        val keyringDir = File(usrDir, "share/termux-keyring")
+        if(keywringDir.exists()) {
+             keyringDir.listFiles()?.filter {it.name.endWith(".gpg") }?.forEach { kf ->
+             try {
+                    val dest = File(trustedGpgD, kf.name)
+                    if (!dest.exists() || dest.length() != kf.length()) {
+                        kf.copyTo(dest, overwrite = true)
+                    }
+                    } catch(_: Exception) {}
+        }
+}
+        val aptKeyBin = File(binDir, "apt-key")
+        val aptKeyReal = File(binDir, "apt-key.real")
+        if (aptKeyBin.Exists() && isElfBinary(aptKeyBin)) {
+            aptKeyBin.renameTo(aptKeyReal)
+        }
+        val d = "$"
+        val aptKeyScript = """
+            #!/system/bin/sh
+            PREFIX= "${usrDir.absolutePath}"
+            export LD_LIBRARY_PATH="${d}PREFIX/lib"
+
+            ARGS=""
+            while [${d}# -gt 0 ]; do
+                case "${d}1" in
+                    --quiet|--readonly)
+                        shift
+                        ;;
+                    verify)
+                        shift
+                        break
+                        ;;
+                     *)
+                        break
+                        ;;
+                 esac
+            done
+
+            KEYARGS=""
+            for k in "${d}PREFIX/etc/apt/trusted.gpg.d/"*.gpg; do
+                if [ -f "${d}k" ]; then
+                    KEYARGS="${d}KEYARGS --keyring ${d}k"
+                fi
+            done
+
+            exec "${d}PREFIX/bin/gpgv" --ignore-time-conflict ${d}KEYARGS "${d}@"
+            """.trimIndent()
+            aptKeyBin.writeText(aptKeyScript + "\")
+            aptKeyBin.setReadable(true,false)
+            aptKeyBin.setExecutable(true, false)
+            try { Os.chmod(aptKeyBin.absolutePath, 493) } catch (_: Exception) {}
+
+            val aptLibDir = File(usrDir, "lib/apt")
+            if (aptLibDir.exists()) {
+                (aptLibDir.walkTopDown().forEach {f ->
+                    if (f.isFile) {
+                        f.setReadable(true, false)
+                        f.setExecutable(true, false)
+                        try { Os.chmod(f.absolutePath, 493)} catch (_: Exception) {}
+                       }
+            }
+        }
+
+                val varDir = File(usrDir, "var".apply {mkdirs() }
+                File(varDir, "lib/apt/lists/partical").mkdirs()
+                File(varDir, "cache/apt/archives/partical").mkdirs()
+                File(varDir, "log/apt").mkdirs()
+
+                val dpkgDir = File(varDir, "lib/dpkg").apply { mkdirs()}
+                File(dpkgDir, "info").mkdirs()
+                File(dpkgDir, "updates").mkdirs()
+                val dpkgStatus = File(dpkgDir, "status")
+                if (!dpkgStatus.exists()) {
+                    dpkgStatus.writeText("")
+                }
+
+                val aptConf = File(aptEtcDir, "apt.conf")
+                val arch = getDeviceArch()
+                val aptArch = when (arch) {
+                    "x86_64" -> "x84_64"
+                    "i686" -> "i686"
+                    "arm" -> "arm"
+                    else -> "aarch64"
+
+                 }
+
+                 tmpDir.mkdirs()
+                 try { Os.chmod(tmpDir.absolutePath, 511) } catch (_: Exception) {}
+
+                 aptConf.writeText(
+                 """
+                 Dir "${usrDir.absolutePath}";
+                 Dir::State "${varDir.absolutePath}/lib/apt";
+                 Dir::State::status "${dpkgStatus.absolutePath}";
+                 Dir::Cache "${varDir.absolutePath}/cache/apt";
+                 Dir::Etc "${aptEtcDir.absolutePath}";
+                 Dir::Etc::parts "${aptConfD.absolutePath}";
+                 Dir::Etc::trustedparts "${trustedGpgD.absolutePath}";
+                 Dir::Bin::methods "${usrDir.absolutePath}/lib/apt/methods";
+                 Dir::Bin::dpkg "${usrDir.absolutePath}/bin/dpkg";
+                 Dir::Bin::apt-get "${usrDir.absolutePath}/bin/apt-get";
+                 Dir::Bin::apt-cache "${usrDir.absolutePath}/bin/apt-cache";
+                 Dir::Bin::apt-key "${usrDir.absolutePath}/bin/apt-key";
+                 Dir::Bin::gpgv "${usrDir.absolutePath}/bin/gpgv";
+                 Dir::Temp "${tmpDir.absolutePath}";
+                 Dir::Log "${varDir.absolutePath}/log/apt";
+                 Dir::Log::Terminal "${varDir.absolutePath}/log/apt/term.log";
+                 APT::Artitecture "$aptArch";
+                 DPkg::Options {"--admindir=${dpkgDir.absolutePath}";};
+                 Acquire::https::CaInfo "${certPem.adsolutePath}";
+                 Acquire::https::SystemCertificates "false";
+                 Acquire::https::Verify-Peer "false";
+                 Acquire::https::Verify-Host "false";
+                 Acquire::AllowInsecureRepositories "true";
+                 Acquire::AllowDowngradeToInsecureRepositories "true";
+                 APT::Get::AllowUnauthenticated "true";
+                 Acquire::Retries "3";
+                 """.trimIndent() + "\n"
+
+            )
+
+            val sourcesList = File(aptEtcDir, "sources.list")
+            sourcesList.writeText("deb https://packages.termux.dev/apt/termux-main stable main\n")
+            val dpkgBin = File(binDir,"dpkg")
+            val dpkgReal = File(binDir, "dpkg.real")
+            if (isElfBinary(dpkgBinn)) {
+                if (dpkgReal.exists()) dpkgReal.delete()
+                dpkgBin.renameTo(dpkgReal)
+            }
+            if (dpkgReal.exists()) {
+                dpkgReal.setReadable(true, false)
+                dpkgReal.setExecutable(true, false)
+                try { Os.chmod(dpkgReal.absolutePath, 493)} catch (_: Exception) {}
+
+                val pfx = usrDir.absolutePath
+                val bDir = binDir.absolutePath
+                val dpkgWrapper = """
+                    #!/system/bin/sh
+                    PREFIX="$pfx"
+                    bDir="$bDir"
+                    if [ -z "${d}BASH_EXEC" ]; then
+                        export BASH_EXEC=1
+                        export LD_LIBRARY_PATH="$pfx/lib:/system/lib64:/system/lib"
+                        exec "$bDir/bash" "${d}0" "${d}@"
+                    fi
+                    export TMPDIR="$pfx/tmp"
+                    mkdir -p "$pfx/tmp" 2>/dev/null
+                    export PATH = "$$bDir:${d}{PATH:-/system/bin:system/xbin}"
+
+                    DPKG_DEB = "$bDir/dpkg-deb"
+                    [ -f "$bDir/dpkg-deb.real" ] && DPKG_DEB = "$bDir/dpkg-deb.real"
+
+                    ORIG_ARGS=("${d}@")
+                    STATUS_FD= ""
+                    ACTION=""
+                    DEBS=""
+                    PKGS=""
+                    IS_PENDING=""
+                    ADMINDIR=""
+
+                    while [ ${d}# -gt 0]; do
+                        case "${d}1" in
+                            --status-fd)
+                                STATUS_FD="${d}2"
+                                shift 2
+                                ;;
+                             --status-fd=*)
+                                 STATUS_FD="${d}{1#*=}"
+                                 shift
+                                 ;;
+                             --admindir)
+                                ADMINDIR="${d}2"
+                                shift 2
+                                ;;
+                             --admindir=*)
+                                 ADMINDIR="${d}{1#*=}"
+                                 shift
+                                  ;;
+                              --configure)
+                                  ACTION="configure"
+                                  shift
+                                  ;;
+                              --triggers-only)
+                                   ACTION="triggers"
+                                   shift
+                                   ;;
+                               -i | --install)
+                                    ACTION="install"
+                                    shift
+                                    ;;
+                                --pending)
+                                    IS_PENDING="1"
+                                    shift
+                                    ;;
+                                --recursive|-R)
+                                    shift
+                                    ;;
+                                --no-triggers|--triggers| --auto-deconfigure)
+                                    shift
+                                    ;;
+                                --abort-after)
+                                    shift 2
+                                    ;;
+                                --abort-after=*)
+                                    shift
+                                    ;;
+                                 --force-*)
+                                    shift
+                                    ;;
+                                    --print-architecture)
+                                    echo "$aptArch"
+                                    exit 0
+                                    ;;
+                                    --print-foreign-architectures | --assert-*)
+                                    exit 0
+                                    ;;
+                                    --version|-v)
+                                    echo "Debian 'dpkg' package management program version 1.22.6 (termux)."
+                                    exit 0
+                                    ;;
+                                    --audit|-C)
+                                    exit 0
+                                    ;;
+                                    *.deb)
+                                    DEBS="${d}DEBS ${d}1"
+                                    shift
+                                    ;;
+                                    -*)
+                                        shift
+                                        ;;
+                                     *)
+                                        if [ -d "{d}1" ]; then
+                                            for f in "${d}1"/*.deb; do
+                                                [ -f "${d}" ] && DEBS="${d}1"
+                                                fi
+                                                shift
+                                                ;;
+                                     esac
+                                 done
+
+                                 STATUS_FILE="${d}{ADMINDIR:-${d}PREFIX/var/lib/dpkpg}/status"
+
+                                 send_status() {
+                                 if [ -n "${d}STATUS_FD" ]; then
+                                    eval "echo \"${d}1\"&${d}STATUS_FD 2>/dev/null || true"
+                                 fi
+                                 }
+                                 if ["${d}ACTION"="unpack" ] || [ "${d}ACTION" = "install" ]; then
+                                 TMP_EXT="${d}PREFIX/tmp/dpkg_unpack_${d}${d}"
+                                 rm -rf "${d}TMP_EXT" 2>/dev/null
+
+                                 for deb in ${d}DEBS; do
+                                    [ -f "${d}deb" ] || continue
+                                    PKG_NAME="${d}(basename "${d}deb" | cut -d_ -f1)"
+
+                                    send_status "processing: install: ${d}PKG_NAME"
+                                    send_status "status: ${d}PKG_NAME: half-installed"
+
+                                    "${d}DPKG_DEB" -x "${d}deb" "${d}TMP_EXT" 2>/dev/null || true
+
+                                    mkdir -p "${d}TMP_EXT/DEBIAN" 2>/dev/null
+                                    "${d}DPKG_DEB" -e "${d}deb" "${d}TMP_EXT/DEBIAN" 2>/dev/null || true
+                                    if [ -f "${d}TMP_EXT/DEBIAN/control" ]; then
+                                        if [ -f "${d}STATUS_FILE" ]; then
+                                            awk -v pkg = "${d}PKG_NAME" '
+                                            BEGIN { skip=0 }
+                                            /^${d}/ {if(skip) {skip=0; next} }
+                                            /^Package: / { if(${d}2 == pkg) {skip =1 ; next}}
+                                            {if(!skip) print }
+                                         '  "${d}STATUS_FILE"> "${d}STATUS_FILE.tmp" 2>/dev/null && mv "${d}STATUS_FILE.tmp" "${d}STATUS_FILE" 2>/dev/null
+                                         fi
+                                         cat "${d}TMP_EXT/DEBIAN/control" >> "${d}STATUS_FILE" 2>/dev/null
+                                         echo "Status: install ok unpacked" >> "${d}STATUS_FILE" 2>/dev/null
+                                         echo "" >> "${d}STATUS_FILE" 2>/dev/null
+                                         fi
+
+                                         if [ -d "${d}TMP_EXT/data/data/com.termux/files/usr" ]; then
+                                            cp -rf "${d}TMP_EXT/data/data/com.termux/files/usr/"* "${d}PREFIX/" 2>/dev/null || true
+                                            elif [ -d "${d}TMP_EXT/data/data/com.wiperspace.maas/files/usr" ]; then
+                                            cp -rf "${d}TMP_EXT/data/data/com.wiperspace.maas/files/usr/"*"${d}PREFIX/" 2>/dev/null || true
+                                            elif [ -d "${d}TMP_EXT/usr" ]; then
+                                                cp -rf "${d}TMP_EXT/usr/"* "${d}PREFIX/" 2>/dev/null || true
+                                            fi
+
+                                            if [ -f "${d}TMP_EXT/DEBIAN/postinst" ]; then
+                                                chmod 755 "${d}TMP_EXT/DEBIAN/postinst" 2>/dev/null || true
+                                                sh "${d}TMP_EXT/DEBIAN/postinst" configure 2>/dev/null || true
+
+                                            fi
+
+                                            rm -rf "${d}TMP_EXT" 2>/dev/null
+                                            mkdir -p "${d}TMP_EXT" 2>/dev/null
+
+                                            send_status "status: ${d}PKG_NAME: unpacked"
+
