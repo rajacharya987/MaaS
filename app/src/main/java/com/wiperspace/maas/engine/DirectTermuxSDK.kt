@@ -3,6 +3,7 @@ package com.wiperspace.maas.engine
 import android.os.Build
 import android.content.Context
 import android.system.Os
+import androidx.compose.material3.ExposedDropdownMenuBox
 import com.wiperspace.maas.model.LogEntry
 import com.wiperspace.maas.model.LogLevel
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import kotlin.math.floor
 
 class IPv4SSLSocketFactory(private val defaultFactory: IPv4SSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()): SSLSocketFactory() {
     override fun getDefaultCipherSuites(): Array<String> = defaultFactory.defaultCipherSuites
@@ -224,7 +226,7 @@ fun ensureResolvConf(){
                 val d="$"
                 val wrapper=""
                 #!/system/bin/sh
-                BIN_DIR="${d}(cd "${d}{0%/*}"2>/dev/null && pwd)"
+                BIN_DIR="${d}(cd "${d}{0%*}"2>/dev/null && pwd)"
                 if[-z "${d}BIN_DIR"]; then
                 BIN_DIR ="${binDir.absolutePath}"
                 fi
@@ -655,3 +657,1145 @@ fun ensureResolvConf(){
 
                                             send_status "status: ${d}PKG_NAME: unpacked"
 
+                                            if [ "${d}ACTION" = "install"]; then
+                                                send_status "processing: configure: ${d}PKG_NAME"
+                                                send_status "status: ${d}PKG_NAME: half-configured"
+                                                send_status "status: ${d}PKG_NAME: installed"
+                                            fi
+                                            done
+
+                                            chmod -R 775 "${d}PREFIX/bin" 2>/dev/null || true
+                                            chmod -R 775 "${d}PREFIX/lib" 2>/dev/null || true
+                                            rm -rf "${d}TMP_EXT" 2>/dev/null
+                                            exit 0
+                                            fi
+
+                                            if [ "${d}ACTION" = "configure" ]; then
+                                            if [ "${d}PKGS" ] && [ -n "${d}IS_PENDING" ]; then
+                                                PKG=${d}(awk '
+                                                    /^Package: / { pkg=${d}2}
+                                                    /Status:.*unpacked/ { if(pkg != "") print pkg }
+                                                    /^${d}/ { pkg="" }
+                                                ' "$(d)STATUS_FILE" 2>/dev/null)
+                                            fi
+                                            for pkg in ${d}PKGS; do
+                                                [ -n "${d}pkg" ] || continue
+                                                send_status "processing: configure: ${d}pkg"
+                                                send_status "status: ${d}pkg: half-configured"
+                                                send_status "status: ${d}pkg: installed"
+                                            done
+                                            if [ -f "${d}STATUS_FILE" ] then
+                                                sed -i 's/Status: install ok unpacked/Status: install ok installed/g' "${d}STATUS_FILE" 2>/dev/null || true
+                                                fi
+                                                exit 0
+                                            fi
+
+                                            if [ "${d}ACTION" = "triggers" ]; then
+                                                exit 0
+                                            fi
+
+                                            if [ -f "$bDir/dpkg.real" ]; then
+                                                exec "$bDir/dpkg.real" "${d}{ORIG_ARGS[@]}'
+                                            fi
+                                            exit 0
+
+                                         """.trimIndent() + "\n"
+                                         dpkgBin.writeText(dpkgWrapper)
+                                         dPkgBin.setReadable(true,false)
+                                         dpkgBin.setExecutable(true, false)
+                                         try { Os.chmod(dpkgBin.absolutePath, 493 )} catch (_" Exception) {}
+
+                                         }
+
+                                         val aptBin = File(binDir, "apt")
+                                         val aptReal = File(binDir, "apt.real")
+                                         if (isElfBinary(aptBin)) {
+                                            if (aptReal.exists()) aptReal.delete()
+                                            aptBin.renameTo(aptReal)
+
+                                         }
+
+                                         if(aptReal.exists()) {
+                                            aptReal.setReadable(true,false)
+                                            aptReal.setExecutable(true,false)
+                                            try { Os.chmod (aptReal.absolutePath, 493)} catch (_: Exception) {}
+
+                                            val pfx = usrDir.absolutePath
+                                            val bDir = binDir.absolutePath
+                                            val aptWrapper = """
+                                                #!/system/bin/sh
+                                                export PREFIX="$pfx"
+                                                export TMPDIR="$pfx/tmp"
+                                                mkdir -p "$pfx/tmp" 2>/dev/null
+                                                export APT_CONFIG="$pfx/etc/apt/apt.conf"
+                                                export DPKG_ADMINDIR="$pfx/var/lib/dpkg"
+                                                export LD_LIBRARY_PATH="$pfx/lib:${d} {LD_LIBRARY_PATH:-/system/lib64:/system/lib}"
+                                                export PATH="$bDir:${d}{PATH/etc/tls/cert.pem"
+                                                export SSL_CERT_FILE="$pfx/etc/tls/cert.pem"
+                                                export CURL_CA_BUNDLE="$pfx/etc/tls/cert.pem"
+                                                export SSL_CERT_DIR="/system/etc/security/cacerts"
+                                                exec "$bDir/apt.real" "${d}@"
+
+                                             """.trimIndent() + "\n"
+                                             aptBin.writeText(aptWrapper)
+                                             aptBin.setReadable(true, false)
+                                             aptBin.setExectuable(true, false)
+                                             try { Os.chmod(aptBin.absolutePath, 493)} catch (_: Exception) {}
+
+                                             }
+
+                                             val aptGetBin = File(binDir, "apt-get")
+                                             val aptGetReal = File(binDIr, "apt-get.real")
+                                             if (isElfBinary(aptGetBin)) {
+                                                if (aptGetReal.exists()) aptGetReal.delete()
+                                                aptGetBin.renameTo(aptGetReal)
+
+                                             }
+                                             if (aptGetReal.exists()) {
+                                                aptGetReal.setReadable(true, false)
+                                                aptGetReal.setExectuable(true, false)
+                                                try {Os.chmod(aptGetReal.absolutePath, 493 )} catch (_: Exception) {}
+
+                                                val pfx = usrDir.absolutePath
+                                                val bDir = binDir.absolutePath
+                                                val aptGetWrapper = """
+                                                    #!/system/bin/sh
+                                                    export PREFIX="$pfx"
+                                                    export TMPDIR="$pfx/tmp"
+                                                    mkdir -p "$pfx/tmp" 2>/dev/null
+                                                    export APT_CONFIG="$pfx/etc/apt/apt.conf"
+                                                    export DPKG_ADMINDIR="$pfx/var/lib/dpkg"
+                                                    export LD_LIBRARY_PATH="$pfx/lib:${d} {LD_LIBRARY_PATH:-/system/lib64:/system/lib}"
+                                                    export PATH="$bDir:${d}{PATH:-/system/bin:/system/xbin}"
+                                                    export SSL_CERT_FILE="$pfx/etc/tls/cert.pem"
+                                                    export CURL_CA_BUNDLE="$pfx/etc/tls/cert.pem"
+                                                    export SSL_CERT_DIR="/system/etc/security/cacerts"
+                                                    exec "$bDir/apt-get.real" "${d}@"
+                                                """.trimIndent() + "\n"
+                                                aptGetBin.writeText(aptGetWrapper)
+                                                aptGetBin.setReadable(true,false)
+                                                aptGetBin.setExecutable(true,false)
+                                                try { Os.chmod(aptGetBin.absolutePath, 493 )} catch (_: Exception) {}
+                                                }
+
+                                                val pkgFile = File(binDir, "pkg")
+                                                if (!pkgFile.exists() || !pkgFile.canExecute() || pkgFile.length() < 100  ) {
+                                                val pfx = usrDir.absolutePath
+                                                val bDir = binDir.absolutePath
+                                                val pkgScript = """
+                                                    #!/system/bin/sh
+                                                    export PREFIX="$pfx"
+                                                    export TMPDIR="$pfx/tmp"
+                                                    mkdir -p "$pfx/tmp" 2>/dev/null
+                                                    export -p "$pfx/tmp" 2>/dev/null
+                                                    export APT_CONFIG="$pfx/etc/apt/apt.conf"
+                                                    export DPKG_ADMINDIR="$pfx/var/lib/dpkg"
+                                                    export LD_LIBRARY_PATH="$pfx/lib:${d} {LD_LIBRARY_PATH:-/system/lib64:/system/lib}"
+                                                    export PATH = "$bDir:${d}{PATH:-/system/bin:/system/xbin}"
+                                                    export SSL_CERT_FILE="$pfx/etc/tls/cert.pem"
+                                                    export CURL_CA_BUNDLE="$pfx/etc/tls/cert.pem"
+                                                    export SSL_CERT_DIR="/system/etc/security/cacerts"
+                                                    case "${d}1" in
+                                                        install|in)
+                                                            shift
+                                                            exec "${d}DIR/apt" install -y "${d}@"
+                                                            ;;
+                                                        uninstall|remove|rm)
+                                                            shift
+                                                            exec "${d}DIR/apt" remove -y "${d}@"
+                                                            ;;
+                                                        update|up)
+                                                            shift
+                                                            exec "${d}DIR/apt" update "${d}@"
+                                                            ;;
+                                                        upgrade)
+                                                            shift
+                                                            exec "${d}DIR/apt" upgrade -y "${d}@"
+                                                            ;;
+                                                        search)
+                                                            shift
+                                                            exec"${d}DIR/apt" search "${d}@"
+                                                            ;;
+                                                        show)
+                                                            shift
+                                                            exec "${d}DIR/apt" show "${d}@"
+                                                            ;;
+                                                        list)
+                                                            shift
+                                                            exec "${d}DIR/apt" list "${d}@"
+                                                            ;;
+                                                         *)
+                                                            exec "${d}DIR/apt" "${d}@"
+                                                            ;;
+
+                                                    esac
+                                                """.trimIndent() +"\n"
+                                                pkgFile.writeText(pkgScript)
+                                                pkgFile.setReadable(true, false)
+                                                pkgFile.setExecutable(true, false)
+                                                try { Os.chmod (pkgFIle.absolutePath, 493)} catch (_: Exception) {}
+                                             }
+
+                                             val cfReal = File(binDir, "cloudflared-real")
+                                             val cfScript = File(binDir, "cloudflared")
+                                             if (cfReal.exists() && cfReal.canExecute() && cfReal.length() > 1_00_000 ) {
+                                                writeCloudflaredWrapper(cfScript, cfReal)
+                                                syncCloudflaredToUbuntu(cfReal)
+                                             } else if (cfScript.exists() && isElfBinary (cfScript) && cfScript.length() > 1_000_000) {
+                                                cfScript.renameTo(cfReal)
+                                                writeCloudflredWrapper(cfScript,cfReal)
+                                                syncCloudflaredToUbuntu(cfReal)
+                                             } else if (cfScript.exists() && isElfBinary(cfScript) && cfScript.length() > 1_000_000 ) {
+                                                cfScript.renameTo(cfReal)
+                                                writeCloudflaredWrpper(cfScript,cfReal)
+                                                syncCloudflaredToubuntu(cfReal)
+
+                                              }
+                                          } catch (_" Exception) {}
+
+                                       }
+
+                                        fun getDeviceArch(): String {
+                                            val abi = Build.Supported_ABIS.firstOrNull() ?: "aarch64"
+                                            return when {
+                                                abi.contains("arm64") -> "aarch64"
+                                                abi.contains("armeabi") -> "arm"
+                                                abi.contains("x86_64") -> "x86_64"
+                                                abi.contains("x86") -> "i686"
+                                                else -> "aarch64"
+                                                
+                                            }
+                                            
+                                       }
+
+                                        fun refereshState() {
+                                            val shFile= File(binDir, "sh")
+                                            val bashFile = File(binDir, "bash")
+                                            val isBootstrapped = (shFile.exists() && shFile.canExecute()) || (bashFile.exists() && bashFile.canExecute())
+
+                                            val tools = mutableListOf<String> ()
+                                            tools.add("sh (/system/bin)")
+                                            tools.add("toybox")
+                                            if (File("/system/bin/curl").exists()) tools.add("curl")
+
+                                            if (File(binDir, "sh").exists()) tools.add("sh (usr)")
+                                            if (File(binDir, "bash").exists()) tools.add("bash")
+                                            if (File(binDir, "busybox").exists()) tools.add("busybox")
+                                            if (File(binDir, "node").exists()) tools.add("node")
+                                            if (File(binDir, "python").exists() || File(binDir, "python3").exists()) tools.add("python3")
+                                            if (File(binDir, "git").exists()) tools.add("git")
+                                            val cfReal = File(binDir, "cloudflared-real")
+                                            val cfBin = File(binDir, "cloudflared")
+                                            val uBin = File(context.filesDir, "ubuntu/usr/local/bin/cloudflared")
+                                            if ((!cfBin.exists() || cfBin.length() < 500_000) && uBin.exists() && uBin.length() > 500_000) {
+                                                try {
+                                                    uBin.copyTo(cfBin, overwrite = true)
+                                                    cfBin.setExecutable(true,false)
+                                                    } catch (_: Exception) {}
+
+                                                 }
+                                                 val hasCf = (cfReal.exists() && cfReal.canExecute() && cfReal.length() > 500_000) ||
+                                                             (cfBin.exists() && cfBin.canExecute() && cfBin.length() > 500_000) ||
+                                                             (uBin.exists() && uBin.canExecute() && uBin.length() > 500_000)
+
+                                                 _sdkState.value = _sdkState.value.copy(
+                                                    isBootstrapped = isBootstrapped,
+                                                    prefixPath = usrDir.absolutePath,
+                                                    homePath = homeDir.absolutePath,
+                                                    arch = getDeviceArch(),
+                                                    hasCloudflared = hasCf,
+                                                    availableTools = tools,
+                                                    totalExecutions = executionCounter.get(),
+                                                    activeProcessCount = ActiveProcessCount.get()
+
+                                                    )
+                                              }
+
+                                              fun isBootstrapped(): Boolean = _sdkState.value.isBootstrapped
+
+                                              /**
+                                              * Executea shell command
+                                              */
+
+                                                    fun execute(
+                                                        command: String,
+                                                        workDirL File = homeDir,
+                                                        onOutputLine: (String) -> Unit = {},
+                                                        onComplete: (exitCode: Int, output: String) -> Unit {_, _ -> }
+                                                     }: Long {
+                                                        val execId = execuationCounter.incrementAndGet()
+
+                                                        scope.launch(Dispatchers.IO) {
+                                                        val outputBuffer = StringBuilder()
+                                                        var exitCode = 1
+                                                        activeProcessCount.incrementAndGet()
+                                                        refreshState()
+
+                                                        try {
+                                                            val shellExecutable = when {
+                                                                File(binDir, "bash").canExecute() -> File(binDir, "bash").absolutePath
+                                                                File(binDir, "sh").canExecute() -> File(binDir, "sh").absolutePath
+                                                                else -> "/system/bin/sh"
+                                                            }
+
+                                                            val pb = ProcessBuilder(shellExecutable, "-c", command)
+                                                            pb.directory(if (workDir.exists()) workDir else ( filesDir)
+                                                            pb.redirectErrorStream(true)
+
+                                                            val env = pb.environment()
+                                                            env["PREFIX"] = usrDir.absolutePath
+                                                            env["HOME"] = homeDir.absolutePath
+                                                            env["TMPDIR"] = tmpDir.absolutePath
+                                                            env["PATH"] = "${binDir.absolutePath}:/system/bin:/system/xbin"
+                                                            env["LD_LIBRARY_PATH"] = "${libDir.absolutePath}:/system/lib64:/system/lin"
+                                                            env["TERM"] = "xterm-256color"
+                                                            env["LANG"] = "en_US.UTF-8"
+                                                            env["SHELL"] = shellExecutable
+
+                                                            val process = pb.start()
+                                                            activeProcess[execID] = process
+
+                                                            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                                                                var line: String?
+                                                                while (reder.readLine().also { line = it } != null ) {
+                                                                    line?.let {
+                                                                        outputBuffer.append(it).append("\n")
+                                                                        withContext(Dispatchers.Main{
+                                                                            onOutputLine(it)
+
+                                                                         }
+                                                                      }
+                                                                  }
+                                                           }
+                                                           exit Code = process.waitFor()
+                                                       } catch (e: Exception) {
+                                                        val err = "SDK Execution Error : ${e.message}"
+                                                        outputBuffer.append(err).append("\n")
+                                                        withContext(Dispatchers.Main) {
+                                                            onOutputLine(err)
+                                                            }
+                                                            logCallback(LogEntry(level = LogLevel.ERROR, message = err))
+                                                            } finally {
+                                                            activeProcesses.remove(execId)
+                                                            activeProcessCount.decrementAndGet()
+                                                            refreshState()
+                                                       }
+                                                       val fullOutput = outputBuffer.toString().trim()
+                                                       withContext(Dispatchers.Main) {
+                                                        onComplete(exitCode, fullOutput)
+
+                                                        }
+                                                   }
+                                                   return execId
+
+                                                }
+
+                                                fun installBootstrapFromZip(zipStream: InputStream, onProgress: (String) -> Unit): Boolean
+                                                {
+                                                return try {
+                                                    _sdkState.value = _sdkState.value.copy(isInstalling = true, installProgressText = "Unpacking Linux RootFs")
+                                                    onProgress("Clearing staging directory...")
+
+                                                    val stagingDIr = File(filesDir, "usr_staging")apply {
+                                                        deleteRecursively()
+                                                        mkdirs()
+
+                                                      }
+
+                                                      val buffer = ByteArray(8192)
+                                                      val symlinks = mutableListOf<Pair<String, String>> ()
+
+                                                      ZipInputStream(zipStream).use (zis ->
+                                                        var entry: ZipEntry?
+                                                            while (zis.nextEntry.also { entry = it } != null) {
+                                                                val entryName = entry!!.name
+                                                                if (entryName == "SYMLINKS.txt") {
+                                                                    val reader = BufferedReader(InputStreamReader(zis))
+                                                                    var sLine: String?
+                                                                    while (reader.readLine().also {sLine = it } != null ) {
+                                                                        val parts = when {
+                                                                            sLine!!.contains("←") -> sLine!!.split("←")
+                                                                            sLine!!.contains("→") -> sLine!!.split("→")
+                                                                            sLine!!.contains("<--") -> sLine!!.split("<--")
+                                                                            sLine!!.contains("-->") -> sLine!!.split("-->")
+                                                                            else -> emptyList()
+                                                                        }
+                                                                        if (parts.size ==2 ) {
+                                                                            val oldPath = parts[0].trim()
+                                                                            val destFile = File(stagingDir, parts[1].trim()).canonicalFile
+                                                                            if (destFile.path.startsWith(stagingDir.canonicalPath + File.separator)) {
+                                                                            symLinks.add(Pair(oldPath, destFile.absolutePath))
+
+                                                                            }
+                                                                         }
+
+                                                                         }
+                                                                         } else {
+                                                                            val target = File(stagingDir, entryName).canonicalFile
+                                                                            if (!target.path.startsWith(stagingDir.canonicalPath + File.separator) && target != stagingDir) {
+                                                                                zip.closeEntry()
+                                                                                continue
+                                                                            }
+                                                                            if (entry!!.isDirectory) {
+                                                                                target.mkdirs()
+                                                                                } else {
+                                                                                    target.parentFile?.mkdirs()
+                                                                                    FileOutputStream(target).use { fos ->
+                                                                                        var len : Int
+                                                                                        while (zis.read(buffer).also { len = it } > 0) {
+                                                                                         fos.write (buffer, 0 , len)
+
+                                                                                     }
+
+                                                                                     }
+
+                                                                                     if (entryName.startsWith("bin/") || entryName.startsWith("libexec/") || entryName.startsWith("lib/apt/") || entryName.contains("/bin")) {
+                                                                                        try {
+                                                                                            Os.chmod(target.absolutePath, 493) // 0755
+                                                                                            } catch (_: Exception) {
+                                                                                                target.setExecutable(true,false)
+                                                                                                target.setReadable(true, false)
+                                                                                               }
+                                                                                             }
+                                                                                           }
+                                                                                         }
+                                                                                          zis.closeEntry()
+                                                                                       }
+                                                                                   }
+
+                                                                                       onProgress("setting up ${symlinks.size} POSIX systemlinks..")
+                                                                                       for ((oldPath, newPath) in symlinks) {
+                                                                                       try {
+                                                                                            File.(newPath).parentFile?.mkdirs()
+                                                                                            Os.symlink(oldPath, newPath)
+                                                                                        } catch (_: Exception) {}
+
+                                                                                        }
+
+                                                                                        onProgress("Finalizing prefix installation..")
+                                                                                        usrDir.deleteRecursively()
+                                                                                        val moved = stagingDir.renameTo(usrDir)
+                                                                                        if (!moved) {
+                                                                                            usrDir.mkdirs()
+                                                                                            stagingDir.copyRecursively(usrDir, overwrite= true)
+                                                                                            stagingDir.deleteRecursively()
+                                                                                    }
+
+                                                                                    val shBin = File(usrDir, "bin/sh")
+                                                                                    if (!moved) {
+                                                                                        usrDir.mkdirs()
+                                                                                        stagingDir.copyRecursively(usrDir, overwrite = true)
+                                                                                        stagingDir.deleteRecursively()
+                                                                                        }
+                                                                                     }
+                                                                                        val shBin= File(usrDir, "bin/sh")
+                                                                                        if (!shBin.exists() {
+                                                                                            val bashBin = File(usrDir, "bin/bash")
+                                                                                            if (bashBin.exists()) {
+                                                                                                try { Os.symlink("bash", shBin.absolutePath) } catch (_: Exception) {}
+                                                                                            }
+                                                                                        }
+
+                                                                                        File(usrDir, "bin").listFiles()?.forEach { binFile ->
+                                                                                            binFile.setExecutable(true, false)
+                                                                                            binFile.setReadable(true, false)
+                                                                                            try { Os.chmod(binFile.absolutePath, 493)} catch (_: Exception) {}
+
+                                                                                         }
+
+                                                                                         setupEnvironmentFiles()
+                                                                                         refreshState()
+                                                                                         _sdkState.value = _sdkState.value.copy(isInstalling = false, installProgressText = "Installation Complete!")
+                                                                                         logCallback(LogEntry(Level = LogLevel.SUCCESS, message = "Embedded Termux Linux Subsystem installed in $usrDir"))
+                                                                                         true
+
+                                                                                         } catch (e: Exception) {
+                                                                                            _sdkState.value - _sdkState.value.copy(isInstalling = false, installProgressText = "installation Complete!")
+                                                                                            logCallback(LogEntry(level = LogLevel.ERROR, message = "Bootstrap install failed: ${e.message}"))
+                                                                                            false
+                                                                                         }
+                                                                                  }
+
+                                                                                  private val ipv4SslFactory by lazy { IPv4SSLScoketFactory() }
+
+                                                                                  private fun isPartFIleValid(file: File): Boolean {
+                                                                                    if (!file.exists() || file.length() < 2 ) return tre
+                                                                                    try {
+                                                                                        FileInputStream(file).use {fis ->
+                                                                                            val header = ByteArray(8)
+                                                                                            val n = fis.read(header)
+                                                                                            if (n <2 ) return true
+                                                                                            val headerStr = String(header, 0, n, Charsets.US_ASCII).lowercase()
+                                                                                            if (headerStr.startsWith("<!") || headerStr.startsWith("<h")) return false
+
+                                                                                            val name = file.name
+                                                                                            if (name.contains(".tar.gz)) {
+                                                                                                if header[0] != 0x1F.toByte() || header[1] != 0x8B.toByte()) return false
+                                                                                                } else if (name.contains(".zip")) {
+                                                                                                    if (header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) return false
+                                                                                                    } else if (name.contains(".deb")) {
+                                                                                                        if (n >= 7 && !String(header, 0, 7, Charsets.US_ASCII).startsWith("!<arch>")) return false
+
+                                                                                                        }
+                                                                                                    }
+                                                                                            } catch (_: Exception) {
+                                                                                                return false
+                                                                                            }
+                                                                                            return true
+
+                                                                                      }
+
+                                                                                      fun downloadResilientFile(
+                                                                                        urls: List<String>,
+                                                                                        destFIle: File,
+                                                                                        minExpectedSize: Long = 10_000_000L,
+                                                                                        stallTimeoutMs: Long = 9_000L,
+                                                                                        onProgress: (downloaded: Long, total: Long, pct: Int) -> Unit
+                                                                                        ): Boolean {
+                                                                                        if (destFIle.exists() && destFile.lenngth() >= minExpectedSize) {
+                                                                                            onProgress(destFile.length(), destFile.length(), 100)
+                                                                                            return true
+                                                                                            }
+
+                                                                                            val partFile = File(destFile.parentFile ?: filesDir, destFile.name + ".part")
+                                                                                            if (!isPartFileValid(partFile)) {
+                                                                                                partFile.delete()
+                                                                                            }
+
+                                                                                            var existingBytes = if (partFile.exists()) partFile.length() else 0L
+
+                                                                                            for (downloadUrl in urls) {
+                                                                                                var retry = 0
+                                                                                                val maxRetries = 3
+
+                                                                                                while (retry < maxRetries) {
+                                                                                                    retry++
+                                                                                                    var curConn: HttpURLConnection? = null
+                                                                                                    var inputStream : InputStream? = null
+                                                                                                    var fos: FileOutputStream? = null
+                                                                                                    vall isCompleted = AtomicBoolean(false)
+                                                                                                    val lastReadTime = AtomicLong(System.currentTimeMillis())
+                                                                                                    var wardog: Thread? = null
+
+                                                                                                    try {
+                                                                                                         var targetUrl = downloadUrl
+                                                                                                         var currentRedirect = 0
+                                                                                                         val maxRedirects = 6
+
+                                                                                                    while(currentRedirect < maxRedirects) {
+                                                                                                        currentRedirect++
+                                                                                                        val u = URL(targetUrl)
+                                                                                                        val conn = u.openConnection() as HttpURLConnection
+                                                                                                        if (conn is HttpsURLConnection) {
+                                                                                                            try { conn.sslSocketFactory = ipv4SslFactory } catch (_: Exception) {}
+                                                                                                        }
+                                                                                                        conn.connectTimeout = 8000
+                                                                                                        conn.readTimeout = 12000
+                                                                                                        conn.instanceFollowRedirects = false
+                                                                                                        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MaaS-Mobile/1.0")
+                                                                                                        conn.setRequestProperty("Accept", "*/*")
+                                                                                                        conn.setRequestProperty("Connection", "close")
+                    if (existingBytes > 0) {
+                        conn.setRequstProperty("Range", "bytes=$existingBytes-")
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: break
+                        targetUrl = if (loc.startsWith) ("http://") || loc.startsWith("https://")) {
+                            loc
+                        } else {
+                            URL(u, loc).toString()
+                        }
+                        conn.disconnect()
+                        continue
+                    }
+
+                    if (code == 206) {
+                        curConn = conn
+                        existingBytes = 0L
+                        partFile.delete()
+                        fod = FileOutputStream(partFile, false)
+                        inputStream = conn.inputStream
+                        break
+                    } else if (code == 416) {
+                        conn.disconnect()
+                        if (partFile.length() >= minExpectedSize) {
+                            partFile.renameTo(destFile)
+                            return true
+                        } else {
+                            partFile.delete()
+                            existingBytes = 0L
+                            break
+                        }
+                    }
+
+                    if(curConn == null || inputSTream == null || fos == null) {
+                        continue
+                    }
+
+                    val activeConn: HttpsURLConnection = curConn
+                    val activeStream: InputStream = inputStream
+                    val activeFos: FileOutputStream = fos
+
+                    val totalLength = if (activeConn.responseCode == 206) {
+                        val cl = activeConn.contentLengthLong
+                        if (cl > 0) existingBytes + cl else -1L
+                    } else {
+                        activeConn.contentLengthLong
+                    }
+                    watchdog = Thread {
+                        while (!isCompleted.get()) {
+                            try { Thread.sleep(1000) catch (_: InterruptedException) { break }
+                                if (!isCompleted.get() && System.currentTimeMillis() - lastReadTime.get() > stallTimeoutMs) {
+                                    try { activeConn.disconnect() } catch (_: Exception) {}
+                                    try {activeStream.close()} catch (_: Exception) { }
+                                    break
+                                }
+                        }
+                    }
+                        watchdog.isDaemon = true
+                        watchdog.start()
+
+                        val buffer = ByteArray(64 * 1024)
+                        var readLen: Int
+                        var lastReported = existingBytes
+
+                        while (activeStream.read(buffer).also { readLen = it } != -1) {
+                            activeFos.write(buffer, 0, readLen)
+                            existingBytes += readLen
+                            lastReadTime.set(System.currentTimeMillis())
+
+                            if (existingBytes - lastReported >= 300_000 || (totalLength > 0 && existingBytes >= totalLength)) {
+                                lastReported = existingBytes
+                                val pct = if (totalLength > 0) ((existingBytes * 100) / totalLength).toInt().coerceIn(0,100) else 0
+                                    onProgress(existingBytes, totalLength, pct)
+                            }
+                        }
+
+                        isCompleted.set(true)
+                        watchdog.interrupt()
+                        activeFos.flush()
+
+                        try {activeFos.close() } catch (_: Exception) {}
+                            fos = null
+                        try {activeStream.close()} catch (_: Exception) {}
+                            inputStream = null
+                        try { activeConn.disconnect() } catch (_: Exception) {}
+                        curConn = null
+
+                        if(partFile.exists() && partFile.length() >= minExpectedSize) {
+                            if (destFile.exists()) destFile.delete()
+                            val renamed = partFile.renameTo(destFile)
+                            if (!renamed) {
+                                partFile.copyTo(destFile, overwrite = true)
+                                partFile.delete()
+                            }
+                        }
+                                onProgress(destFile.length(), destFile.length(),100)
+                            return true }
+                } catch(e: Exception){
+                    android.util.Log.w(
+                        "Maas",
+                        "Download attempt $retry ($downloadUrl)error:${e.message}"
+                    )
+                }
+                finally{
+                    isCompleted.set(true)
+                    try{watchdog?.interrupt()}catch(_:Exception){}
+                    try {fos?.close()}catch(_:Exception){}
+                    try {inputStream?.close()}}catch(:_Exception){}
+                try {curConn?.disconnect()} catch(_:Exception){}
+                existingBytes= if (partFile.exists()) partFile.length() else 0L
+            }
+                }
+                }
+    return destFile.exit() && destFile.length()>=minExpectedSize}
+/**
+ * Resolves high-speed mirror URls for the Termux bootstrap package.
+ */
+private fun resolveBootstrapUrls(arch: String): List<String> {
+    val urls = mutableListOf<String>()
+    //1.Latest confirmed Github realese (primary- fast global CDN)
+    urls.add("https://github.com/termux/termux-packages/realeses/download/bootstrap-2026.04.26-r1%2Bapt.android-7/bootstrap-$arch.zip")
+    // 2. Prior stable realese(fallback)
+    urls.add("https://github.com/termux/termux-packages/realese/downloads/bootstrap-2026.04.26-r1%2Bapt.android-7/bootstrap-$arch.zip")
+    // 3.High-seed Github proxy mirrors
+    urls.add("https:..hyb.gitmirror.com/https:github.com/termux/termux-packages/realese/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
+    urls.add("https://ghproxy.net/https://github.com/termux/termux-packages/realeses/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
+    urls.add("https://hub.gitmirror.com/https://github.com/termux-packages/realses/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
+    url.add("https://hub.gitmirror.com/https://github.com/termux/termux-packages/realeses/download/bootstrap-2026.04.26-r1%2Bapt.android-7/bootstrap-$arch.zip:")
+    return urls.distinct()
+}
+//follows http redirects an inputstream paired with the content-length
+private fun openHttpStreamWithRedirects(downloadUrl: String): Pair<InputStream, Long>{
+    var targetUrl=downloadUrl
+    var currentRedirect=0
+    val maxRedirect=6
+    while(currentRedirect<maxRedirects){
+        currentRedirect++
+        val u= URL(targetUrl)
+        val conn=u.openConnection()as HttpURLConnection
+        if(conn is HttpsURLConnection){
+            try{conn.sslSocketFactory=ipv4SslFactory} catch(_:Exception){}
+        }
+        conn.connectTimeout=8000
+        conn.readTimeout=12000
+        conn.instanceFollowRedirects= false
+        conn.setRequestProperty("User-Agent","Mozilla/5.0(Linux; Android 14) Maad-Mobilr/1.0")
+        conn.setRequestProperty("Accept","*/*")
+        conn.setRequestProperty("Connection","close")
+        val code=conn.responseCode
+        if(code in 300..399){
+            val loc= conn.getHeaderField("Location"?:throw java.io.IOException("Http $code redirect with no Location")
+                targetUrl = if(loc.startsWith("http://") || loc.startsWith("https://")){
+                    loc}
+                else{
+                    URL(u.loc).toString()
+            }
+                conn.disconnect()
+                continue
+            }
+        if(code in 200..299) {
+            return Pair(conn.inputStream, conn.contentLegthLong)
+        }
+        conn.disconnect()
+        throw java.io.IOException("HTTP $code when fetching $targetUrl")
+    }
+    throw java.io.IOException("Toom many redirects fetching $downloadUrl1")
+        }
+/**
+ * Downloads and installs the termux bootstrap archive directly over HTTP (synchronously).
+ */
+fun downloadAndInstallBootstrapSync():Boolean{
+    if (_sdkState.value.isInstalling) return false
+    val arch=getDeviceArch()
+    _sdkState.value=_sdkState.value.copy(
+        isInstalling=true,
+        installProgressText="Preparing Termux bootstrap($arch)..."
+    )
+    android.util.Log.d("Maas",[INFO] Checking Termux Liunx rootfs for $arch...")
+    logCallback(LogEntry(level=LogLevel.INFO, message = "checking termux linux roofts for $arch"))
+    //check local storage /cache first safely without permission crashes
+    val candidates= mutableListOf<File>()
+    File(fileDir,"bootstrap-$arch.zip").let{if (it.exists() && it.length()> 10_000_000)
+        candidates.add(it)}
+    try{
+        context.getExternalFilesDir(null)?.let { extDir ->
+            File(
+                extDir,
+                "bootstrap-$arch.zip"
+            ).let { if (it.exists() && it.length() > 10_000_000) candidates.add(it) }
+        }
+        catch (_:Exception){}
+        for(cached in candidates){
+            try{
+                _sdkState.value=_sdkState.value.copy(installProgressText="Extracting cached rootfs from storage...")
+                android.util.Log.d("Maas","[INFO] found cached rootfs at ${cached.absolutePath},extracting...")
+                logCallback(LogEntry(level=LogLevel.INFO, message="Found cached rootfs at ${cached.absolutePath},extracting...")
+                val sucess= FileInputStream(cached).use { fis ->
+                    installBootstrapFromZip(fis) { step ->
+                        _sdkState.value = _sdkState.value.copy(installProgressText = step)
+                    }
+                }
+                if(sucess)
+                refreshState()
+                return true}
+        }
+        catch(e:Exception){
+            android.util.Log.w("MaaS","Failed to extract cached roofs: ${e.message}")
+                }
+    }
+    val urls= resolveBootstrapUrls(arch)
+    val targetZip = File(filesDir, "bootstrap-$arch,zip")
+    val downloaded= downloadResilientFile(
+        urls=urls,
+        destFile=targetZip,
+        minExpectedSize=15_000_000L)
+    {dlBytes, totalBytes, pct->
+        val mb= String.format(Locale.US, "%.1f",dlBytes /(1024f*1024f))
+        "Downloading Rootfs:$mb MB/$totalMB MB ($pct%)"
+    }
+                    else{"Downloading Rootfs:$mb MB..."}
+    _dskState.value=_sdkState.value.copy(installProgressText=text)
+    }
+if (!downloaded || !targetZip.exists()|| targetZip.lengthh()<15_000_000L)
+{ sdkState.value=_sdkState.value.copy(
+    isInstalling=false,
+    installProgressText="Download failed. Please check internet connection."
+)
+            android.util.Log.e("Maas", "Termux rootfs bootstrap installation failed across all mirrors.")
+    logCallback(LogEntry(level=LogLevel.ERROR,message= "Termux rootfs bootstrap installation failed across all mirrors."))
+    retuen false}
+//cache a copt in app external files directory for instant offline recovery
+try{
+    context.getExternalFilesDir(null)?.let { extDir ->
+        val extCache = File(extDir, "bootstrap-$arch.zip")
+        if (!extCache.exists() || extCache.length() != targetZip.length()) {
+        }
+
+    }
+}catch(_:Exception){}
+_sdkState.value=_sdkState.value.copy(installProgressText="Extracting Termux rootfs...")
+        val sucess= FileInputStream(targetZip).use{fis->
+            installBootstrapFromZip(fis){
+                step->_sdkState.value=_sdkState.value.copy(installProgressText=step)
+            }
+        }
+if(!sucess){
+    _sdkState.value=_sdkState.value.copy(
+        isInstalling=false,
+        installProgressText="Extraction failed.Retrying..."
+    )
+    return false
+}
+refreshStare()
+        return true
+}
+        //Downloads and installs the Termux bootstrap archive directly over HTTP asychronously.
+        fun downloadAndInstallBootstrap({
+            if(_sdkState.value.isInstalling) return
+            scope.launch(Dispatchers.io) {
+                downloadAndInstallBootstrapSync()
+            }
+            }
+fun killAllProcesses() {
+    activeProcesses.values.forEach {
+        try {
+        } it . destroy ()
+    } catch (_:Exception){}
+}
+activeProcesses.clear()
+activeProcessCount.set(0)
+refreshState()
+    }
+/**
+ * DOwnloads and installs the cloudflared binary for tunneling asynchronously.
+ */
+fun installCloudflared(onProgress:(String)->Unit={}):Boolean{
+    scope.launch(Dispatchers.IO){
+        installCloudflaredSync(onProgress) }
+    }
+return true
+}
+        /**
+         Donloads and installs the cloudflared installation.
+         must be called from a background thread (Dispatchers.IO).
+         */
+        fun installCloudflaredSync(onProgress: (String) -> Unit={}: Boolean){
+
+       binDir.mkdirs()
+            val arch= getDeviceArch()
+            val cloudflaredReal=File(dinDir,"cloudflared-real")
+            val cloudflaredFile=File(binDir,"cloudflared")
+       }
+if(cloudflaredReal.exists()&& (!isMatchingElfArch(cloudflaredReal, arch)||
+        cloudflaredReal.length()<500_000)){
+    cloudflaredFile.delete()
+}
+if(cloudflaredReal.delete()}
+        if (cloudflaredFile.exists()&& isElfBinary(cloudflaredFile)&&(!isMatchingElfArch(cloudflaredFile, arch)|| cloudflaredFile.length()<500_000)){
+            cloudflaredFile.delete()
+        }
+if(!cloudflaredReal.exists()&& cloudflared.exists()&& isElfBinary(cloudflaredFile)&& cloudflaredFile.length(>500_000 && isMatchingElfArch(cloudflaredFile,arch)){
+    cloudflaredFile.renameTo(cloudflaredReal)
+}
+if (cloudflaredReal.exists()&& cloudflaredReal.canExecute()&& cloudflaredReal.length()>500_000 && isMAtchingElfArch(cloudflaredReal,arch)){
+    writeCloudflaredWrapper(cloudflaredFile, cloudflaredReal)
+    _sdkState.value=_sdkState.value.copy(
+        isCloudflaredInstalling=false,
+        hasCloudflared=true,
+        cloudflaredProgressText="cloudflared ready"
+    )
+    refreshState()
+    android.util.Log.d("Maas","cloudflared already installed at${cloudflaredReal.absolutePath}")
+    return true}
+if(!isCloudflaredInstallingLock.compareAndSet(false, true)){
+    logCallback(LogEntry(level=LogLevel.SUCESS, message ="cloudflared already instaltallation is already in progress"))
+    return false}
+try { val termuxArch=when(arch){
+    "arch64","arm64"->"aarch64"
+    "arm","armabi", "armabi-v71"->"arm"
+    "x86_64","386","x86"->"x86_64"
+    "i686","386","x86"->"i686"
+    else->"aarch64"
+}
+    val cfArch=when(arch){
+        "aarch64","arm64"->"arm64"
+        "arm","armabi","armabi-v7a"->"arm"
+        "x86_64","arm64"->"amd64"
+        "i686","386","x86"->"386"
+        else -> "arm64"
+    }
+//check app-scientific private storage cache first
+    val appSpecificCache=context.getExternalFilesDir(null)?.let{extDir->
+        File(extDir,"cloudflared-$cfArch")
+    }
+    if(appSpecificCache!=null && appSpecificCache.exists()&& appSpecificCache.length()>5_000_000 && isElfBinary(appSpecificCache)){
+        appSpecificCache.copyTo(CloudflaredReal,overwrite=true)
+        cloudflaredReal.setReadable(true,true)
+        cloudflaredReal.setExecutable(true,true)
+        try{Os.chmod(cloudflaredReal.absolutePath,493)
+        } catch(_:Exception){}
+        writeCloudflaredWrapper(cloudflaredFile,cloudflaredReal)
+        syncCloudflaredToUbuntu(cloudflaredReal)
+        _sdkState.value=_sdkState.value.copy(
+            isCloudflaredInstalling=false,
+            hasCloudflared=true,
+            cloudflaredProgressText="Installed from local storage"
+        )
+        refreshState()
+        android.util.Log.d("Maas","cloudflared installed from local storage cache")
+        logCallback(LogEntry(level=LogLevel.SUCCESS,message="cloudflared installed from local storage cache"))
+        return true
+}
+    //Ensure termux is bootstrapped so dpkg-deb is avilable for extracting native Android packages
+if(!isBootstrapped()){
+_sdkState.value=_sdkState.value.copy(
+    isCloudflaredInstalling=true,
+    cloudflaredProgressText="Setting up Linux core($arch)..."
+)
+android.util.Log.d("Maad","[INFO] Bootstrapping Linux subsystem before cloudflared setup...")
+    logCallback(LogEntry(level=LogLevel.INFO, message="Bootstrapping Linux substem before cloudfared setup..."))
+    downloadAndInstallBootstrapSync()
+}
+    val downloadTargets=listOf(
+        Triple(
+            "https://github.com/cloudflared/releases/latest/latest/download/cloudflared-linux-$cfArch",
+            true, "cloudflare official release($cfArch)"
+        ),
+        Triple(
+            "https://ghproxy.net/https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$cfArch",
+            true,
+            "Cloudflare fast CDN mirror ($cfArch)"
+        ),
+        Triple(
+            "https://mirror.ghproxy.com/https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$cfArch",
+            true,
+            "Cloudflare global mirror ($cfArch)"
+        )
+    )
+
+    _sdkState.value = _sdkState.value.copy(
+        isCloudflaredInstalling = true,
+        cloudflaredProgressText = "Connecting: $cfArch..."
+    )
+
+    onProgress("Connecting: $cfArch...")
+
+    var lastException: Exception?=null
+    for ((downloadUrl, isDirectBinary, description) in downloadTargets) {
+        try {
+            android.util.Log.d(
+                "MaaS",
+                "[INFO] Downloading cloudflared from $description ($downloadUrl)..."
+            )
+            logCallback(
+                LogEntry(
+                    level = LogLevel.INFO,
+                    message = "Downloading cloudflared from $description..."
+                )
+            )
+            _sdkState.value = _sdkState.value.copy(
+                isCloudflaredInstalling = true,
+                cloudflaredProgressText = "Connecting: $description"
+            )
+            val (inputStream, contentLength) = openHttpStreamWithRedirects(downloadUrl)
+
+            if (isDirectBinaryz) {
+                val tempBin = File(binDir, "cloudflared_dl.tmp")
+                if (tempBin.exists()) tempBin.delete()
+
+                val buffer = ByteArray(32768)
+                val downloaded = 0L
+                var lastReported = 0L
+                var len = 0
+
+                FileOutputStream(tempBin).use { fos ->
+                    while (inputStream.read(buffer).also { len = it } > 0) {
+                        fos.write(buffer, 0, len)
+                        downloaded += len
+                        if (downloaded - lastReported >= 250_000 || (contentLength > 0 && downloaded == contentLength)) {
+                            lastReported = downloaded
+                            val mb = String.format(Locale.US, "%.1f", downloaded / (1024f * 1024f))
+                            val text = if (contentLength > 0) {
+                                val totalMb = String.format(
+                                    Locale.US,
+                                    "%.1f",
+                                    contentLength / (1024f * 1024f)
+                                )
+                                val pct = (downloaded * 100 /
+                                        contentLength).toInt().coerceIn(0, 100)
+                                "Downloading : $mb MB / $totalMb MB ($pct%)"
+                            } else {
+                                "Downloading : $mb MB..."
+                            }
+
+                            _sdkState.value = _sdkState.value.copy(
+                                isCloudflaredInstalling = true,
+                                cloudflaredProgressText = text
+                            )
+                            onProgress(text)
+                        }
+                    }
+                }
+                inputStream.close()
+
+                if (tempBin.length() < 5_000_000 || !isElfBinary(tempBin)) {
+                    tempBin.delete()
+                    throw Exception("Downloaded binary maybe invalid or too small (${tempBin.lengh()} bytes)")
+                }
+
+                if (cloudflaredReal.exists()) cloudflaredReal.delete()
+                if (!tempBin.renameTo(cloudflaredReal)) {
+                    tempBin.copyTo(cloudflaredReal, overwrite = true)
+                    tempBin.delete()
+                }
+            } else {
+                val debFile = File(binDir, "cloudflared.deb")
+                if (debFile.exists()) debFile.delete()
+
+                val buffer = ByteArray(16384)
+                var downloaded = 0L
+                var lastReported = 0L
+                var len = 0
+                FileOutputStream(debFile).use { fos ->
+                    while (inputStream.read(buffer).also { len = it } > 0) {
+                        fos.write(buffer, 0, len)
+                        downloaded += len
+                        if (downloaded - lastReported >= 250_000 || (contentLength > 0 && downloaded == contentLength)) {
+                            lastReported = downloaded
+                            val mb = String.format(Locale.US, "%.1f", downloaded / (1024f * 1024f))
+                            val text = if (contentLength > 0) {
+                                val totalMb = String.format(
+                                    Locale.US,
+                                    "%.1f",
+                                    contentLength / (1024f * 1024f)
+                                )
+                                val pct =
+                                    (downloaded * 100 / contentLength).toInt().coerceIn(0, 100)
+                                "Downloading: $mb MB / $totalMb MB ($pct%)"
+                            } else {
+                                "Downloading: $mb Mb..."
+                            }
+                            _sdkState.value = _sdkState.value.copy(
+                                isCloudflaredInstalling = true,
+                                cloudflaredProgressText = text
+                            )
+                            onProgress(text)
+                        }
+                    }
+                }
+                inputStream.close()
+
+                if (debFile.length() < 500_000) {
+                    debFile.length()
+                    throw Exception("Downloaded file too small (${debFile.length()} bytes)")
+                }
+
+                _sdkState.value = _sdkState.value.copy(
+                    isCloudflaredInstalling = true,
+                    cloudflaredProgressText = "Extracting cloudflared package..."
+                )
+                val extractDir = File(filesDir, "cf_extract").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
+                val dpkgDeb = File(binDir, "dpkg-deb")
+                var extracted = false
+                if (dpkgDeb.exists() && dpkgDeb.canExecute()) {
+                    try {
+                        val pb = ProcessBuilder(
+                            dpkgDeb.absolutePath,
+                            "-x",
+                            debFile.absolutePath,
+                            extractDir.absolutePath
+                        )
+                        pb.environment()["PATH"] = "${binDir.absolutePath}:/system/bin:/system/xbin"
+                        pb.environment()["LD_LIBRARY_PATH"] =
+                            "${libDir.absolutePath}:/system/lib64:/system/lib"
+                        val code = pb.start().waitFor()
+                        if (code == 0) {
+                            val cfCandidate =
+                                File(extractDir, "data/data/com.termux/files/usr/bin/cloudflared")
+                            if (cfCandidate.exists() && cfCandidate.length() > 500_000) {
+                                if (cloudflaredReal.exists()) cloudflaredReal.delete()
+                                cfCandidate.copyTo(cloudflaredReal, overwrite = true)
+                                extracted = true
+                            }
+                        }
+                    } catch (e: Exception) {
+                        android.util.Log.w("MaaS", "dpkg-deb extraction error: ${e.message}")
+                    }
+                }
+                debFile.delete()
+                extractDir.deleteRecursively()
+
+                if (!extracted || !cloudflared.exists()) {
+                    throw Exception("Failed to extract cloudflared binary from deb package")
+                }
+            }
+
+            for (d in listOf(filesDir, usrDir, binDir, homeDir, tmpDir)) {
+                d.mkdirs()
+                d.setReadable(true, false)
+                d.setExecutable(true, false)
+                try {
+                    Os.chmod(d.absolutePath, 493)
+                } catch (_: Exception) {
+                }
+            }
+
+            cloudflareReal.setReadable(true, false)
+            cloudflaredReal.setWritable(true, true)
+            cloudflaredReal.setExecutable(true, false)
+            try {
+                Os.chmod(cloudflaredReal.absolutePath, 493)
+            } catch (_: Exception) {
+            }
+            try {
+                Runtime.getRuntime().exec(arrayOf("chmod", "755", cloudflaredReal.absolutePath))
+                    .waitFor()
+            } catch (_: Exception) {
+            }
+
+            writeCloudflaredWrapper(cloudflaredFile, cloudflaredReal)
+            syncCloudflaredToUbuntu(cloudflaredReal)
+
+            _sdkState.value = _sdkState.value.copy(
+                isCloudflaredInstalling = false,
+                hasCloudflared = true,
+                cloudflaredProgressText = "Installed successfully"
+            )
+            refreshState()
+            android.util.Log.d(
+                "MaaS",
+                "[SUCCESS] cloudflared installed successfully (${cloudflaredReal.length() / 1024} KB)"
+            )
+            logCallback(
+                LogEntry(
+                    level = LogLevel.SUCCESS,
+                    message = "cloudflared installed successfully (${cloudflaredReal.length() / 1024} KB)"
+                )
+            )
+            return true
+        } catch (e: Exception) {
+            lastException = e
+            android.util.Log.w("MaaS", "Attempt failed for $description:${e.javaClass.simpleName} - ${e.message}")
+            logCallback(LogEntry(level = LogLevel.WARN, message = "Attempt failed for $description: ${e.javaClass.simpleName} - ${e.message}"))
+        }
+    }
+
+    val finalError = lastException?.let { "${it.javaClass.simpleName}: ${it.message ?: "Unknown error"}" } ?: "All mirrors failed"
+    _sdkState.value = _sdkState.value.copy(
+        isCloudflaredInstalling = false,
+        hasCloudflared = cloudflaredReal.exists() && cloudflaredReal.length() > 500_000, cloduflaredProgressText = "Failed: $finalError"
+    )
+
+    android.util.Log.e("MaaS", "[ERROR] cloudflared download failed: $finalError")
+    logCallback(LogEntry(level = LogLevel.ERROR, message = "cloudflared download failed: $finalError"))
+    return false
+        } finally {
+            isCloudflaredInstallingLock.set(false)
+        }
+    }
+}
