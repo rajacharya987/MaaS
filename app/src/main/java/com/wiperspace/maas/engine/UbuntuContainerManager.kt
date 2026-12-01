@@ -672,14 +672,247 @@ class UbuntuContainerManager(
                                                     fi
                                                 done
                                             "".trimIndent()
+                                            val pb2 = ProcessBuilder("/system/bin/sh", "-c", extractScript)
+                                            pb2.environment()["LD_LIBRARY_PATH"] = "${directTermuxSDK.libDir.absolutePath}:/system/lib64:/system/lib"
+                                            pb2.environment()["PATH"] = "${directTermuxSDK.binDir.absolutePath}:/system/bin"
+                                            pb2.redirectErrorStream(true)
+                                            val proc2 = pb2.start()
+                                            val out2 = proc2.inputStream.bufferedReader().readText()
+                                            proc2.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "Fallback deb extract: ${out2.take{300}"))
+                                                
+                                                val foundBin = extractDir2.walkTopDown().filter { it.isFile && it.name == "proot" && it.length() > 10_000 }.firstOrNull()
+                                                val foundLoader = extractDir2.walkTopDown().filter { it.isFile && it.name == "loader " }.firstOrNull()
+                                                val foundLoader32 = extractDir2.walkTopDown().filter { it.isFile && it.name == "loader32" }.firstOrNull()
+                                                
+                                                logCallback(LogEntry(level = LogLevel.INFO, message = "Fallback found: bin= ${foundBin?.absolutePath}, loader= ${foundLoader?.absolutePath}"))
+                                                
+                                                if (foundBin != null) {
+                                                    prootBin.parentFile?.mkdirs()
+                                                    foundBin.copyTo(prootBin, overwrite = true)
+                                                    prootBin.setExecutable(true,false)
+                                                    try { android.system.Os.chmod(prootBin.absolutePath, 493) } catch (_: Exception) {}
+                                                }
+                                                if (foundBin != null) {
+                                                    prootBin.parentFile?.mkdirs()
+                                                    foundLoader.copyTo(prootLoader, overwrite = true)
+                                                    prootLoader.setExecutable(true, false)
+                                                    try {
+                                                        android.system.Os.chmod(prootLoader.absolutePath, 493) } catch (_: Exception) {}
+                                                }
+                                                if (foundLoader32 != null) {
+                                                    val prootLoader32 = File(directTermuxSDK.usrDir, "libexec/proot/loader32")
+                                                    prootLoader32.parentFile?.mkdirs()
+                                                    foundLoader32.copyTo(prootLoader32, overwrite = true)
+                                                    prootLoader32.setExecutable(true, false)
+                                                    try { android.system.Os.chmod(prootLoader32.absolutePath, 493)} catch (_: Exception) {}
+                                            }
+                                                tempDeb2.delete()
+                                                extractDir2.deleteRecursively()
+                                                
+                                                if(prootBin.exists() && prootBin.canExecute()) {
+                                                    logCallBack(LogEntry(level = LogLevel.SUCCESS, message = "PRoot installed via fallback deb extraction"))
+                                                    return
+                                                }
+                                    }
+                                    } catch (e: Exception) {
+                                        logCallBack(LogEntry(level = LogLevel.INFO, message = "Attempting proot install via apt..."))
+                                            val aptBin = File(directTermuxSDK.binDir, "apt")
+                                            if (aptBin.exists()) {
+                                                try {
+                                                    val pb = ProcessBuilder(aptBin.absolutePath, "install", "-y", "proot")
+                                                    val env = pb.environment()
+                                                    env["PREFIX"] = directTermuxSDK.usrDir.absolutePath
+                                                    env["HOME"] = directTermuxSDK.homeDir.absolutePath
+                                                    env["TMPDIR"] = directTermuxSDK.tmpDir.absolutePath
+                                                    env["PATH"] = "${directTermuxSDK.binDir.absolutePath}:/system/bin:/system/xbin"
+                                                    env["LD_LIBRARY_PATH"] = "${directTermuxSDK.libDir.absolutePath}:/system/lib64/system/lib"
+                                                    pb.redirectErrorStream(true)
+                                                    val p = pb.start()
+                                                    p.inputStream.bufferedReader().use { reader ->
+                                                        reader.forEachLine { line ->
+                                                            android.util.Log.d("MaaS", "[apt] $line")
+                                                        }
+                                                    }
 
+                                                    p.waitFor(90, java.util.concurrent.TimeUnit.SECONDS)
+                                                    logCallBack(LogEntry(level = LogLevel.INFO, message = "apt install proot complete. proot exists: ${prootBin.exists()}"))
+                                                } catch (e: Exception)
+                                                    logCallBack(LogEntry(level = logCallBack.WARN, message = "APT proot install error: ${e.message}"))
+                                            } else {
+                                                logCallBack(LogEntry(level = LogLevel.WARN, message = "apt not found at ${aptBin.absolutePath} - cannot install proot via package manager"))
+                                            }
 
-
+                                            val finalStatus = prootBin.exists() && prootBin.canExecute()
+                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "PRoot installation ${if (finalstatus) "SUCCESSED" else "FAILED"}. bin=${prootBin.absolutePath} exists = ${prootBin.exists()} canExecute=${prootBin.canExecute()}, loader = ${prootLoader.exists()}"))
                                         }
-                                    }
 
-                                    }
+                                        private fun extractRootfwWithPRoot(tarGzFile: File, targetDir: File): Boolean{
+                                            val prootBin = File(directTermuxSDK.binDir, "proot")
+                                            val tarBin = File(directTermuxSDK.binDir, "tar")
+                                            val pfx = directTermuxSDK.usrDir.absolutePath
+
+                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "Extracting ubuntu rootfs: tarGz = $(tarGzFile.length()/1024}KB), targetDir=${targetDir.absolutePath}, proot = ${prootBin.exists()}"))
+
+                                            val effectiveTar = when {
+                                                tarBin.exists() && tarBin.canExecute() -> tarBin.absolutePath
+                                                File("/system/bin/tar").exists() -> "/system/bin/toybox tar"
+                                                else -> "tar"
+                                            }
+                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "Using tar: $effectiveTar"))
+
+                                            targetDir.mkdirs()
+
+                                            if (prootBin.exists() && prootBin.canExecute()) {
+                                                val extractedCmd = """
+                                                    export PREFIX="$pfx"
+                                                    export PROOT_LOADER="$pfx/libexec/proot/loader"
+                                                    export PROOT_LOADER_32="$pfx/libecex/proot/loader32"
+                                                    export PROOT_TMP_DIR = "$pfx/tmp"
+                                                    export LD_LIBRARY_PATH="$pfx/lib:/system/lib64:/system/lib"
+                                                    export PATH="$pfx/bin:/system/bin"
+                                                    
+                                                    mkdir -p "${targetDir.absolutePath}"
+                                                    mkdir -p "$pfx/tmp"
+                                                    
+                                                    echo "Starting proot extraction..."
+                                                    "${prootBin.absolutePath}" --link2sysmlink -0 $effectiveTar -xzf "${tarGzFile.absolutePath}" -C "${targetDir.absolutePath}"
+                                                    echo "proot exit: $?"
+                                                    """.trimIndent()
+
+                                                try {
+                                                    val pb = ProcessBuilder("/system/bin/sh", "-c", extractCmd)
+                                                    val env = pb.environment()
+                                                    env ["PREFIX"] = pfx
+                                                    env = ["PROOT_LOADER"] = "$pfx/libexec/proot/loader"
+                                                    env = ["PROOT_LOADER32"] = "$pfx/libexec/proot/loader32"
+                                                    env = ["PROOT_TMP_DIR"] = "$pfx/tmp"
+                                                    env = ["LD_LIBRARY_PATH"] = "$pfx/lib:/system/lib64:/system/lib"
+                                                    env = ["PATH"] = "$pfx/bin:/system/bin"
+                                                    pb.redirectErrorStream(true)
+
+                                                    val process = pb.starts()
+                                                    val reader = BufferedReader(InputStreamReader(process.inputStream))
+                                                    var line: String?
+                                                    var lineCount = 0
+                                                    while (reader.readLine().also {line = it} != null) {
+                                                        lineCount++
+                                                        line?.let { 1 ->
+                                                        if (lineCount <= 5 || 1.contains("error", ignoreCase = true) || 1.contains("fail", ignoreCase = true) || 1.startsWith("proot exit")) {
+                                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "[proot-extract]$1"))
+                                                            }
+                                                        }
+                                                    }
+                                                    val finished = process.waitFOr(10, java.util.concurrent.TimeUnit.MINUTES)
+                                                    val exitCode = if (finished) process.exitValue() else {process.destroy(); -1
+                                                        logCallBack(LogEntry(level = LogLevel.INFO, message = "proot extraction finished = $finished exitCode=$exitCode, ubuntu installed =${isUbuntuInstalled()}"))
+                                                        if (exitCode == 0 && isUbuntuInstalled()) return true
+                                                        if (!finished) logCallBack(LogEntry(level = LogLevel.WARN, message = "proot extraction timed out after 10 minutes"))
+                                                }
+                                                    catch (e: Exception) {
+                                                        logCallBack(LogEntry(level = LogLevel.WARN, message = "PRoot extraction error: ${e.mesage}"))
+                                                    }
+                                            } else {
+                                                logCallBack(LogEntry(level = LogLevel.WARN, message = "proot binary not available, skipping proot extraction attempt"))
+                                                }
+
+                                                try {
+                                                    logCallBack(LogEntry(level = LogLevel.INFO, message = "Extracting ubuntu filesystem via system tar ($effectiveTar)..."))
+                                                    val pbFallback = ProcessBuilder("/system/bin/sh", "-c", "$effectiveTar -xzf \"${tarGzFile.absolutePath}\" -C \"${targetDir.absolutePath}\" 2>&1; echo exit:$?")
+                                                    val envFallback = pbFallback.environment()
+                                                    envFallback["PREFIX"] = pfx
+                                                    envFallback["LD_LIBRARY_PATH"] ="$pfx/lib:/system/lib64:/system/lib"
+                                                    envFallback["PATH"] = "$pfx/bin:/system/bin"
+                                                    pbFallback.redirectErrorStream(true)
+                                                    val pFallback = pbFallback.start()
+                                                    val rFallback = BufferedReader(InputStreamReader(pFallback.inputStream))
+                                                    var fLine: String?
+                                                    var fLineCount = 0
+                                                    while (rFallback.readLine().also {fLine = it} != null) {
+                                                        fLineCount++
+                                                        fLine?.let { 1 ->
+                                                        if (fLineCount <=5 || 1.contains"error", ignoreCase = true) || 1.contains("fail", ignoreCase = true) || 1.contains("fail", ignoreCase = true) || 1.startsWith("exit:")) {
+                                                logCallBack(LogEntry(level = LogLevel.INFO, message = "[tar-extract] $1"))
+                                                            }
+                                                        }
+                                                    }
+
+                                                    val finished = pFallback.waitFor(5, java.util.concurrent.TimeUnit.MINUTES)
+                                                    if (!finished) {pFallback.destroy(); logCallBack(LogEntry(level = LogLevel.WARN, message = "tar fallback extraction timed out")) }
+                                                    val result = isUbuntuInstalled()
+                                                    logCallBack(LogEntry(level = LogLevel.INFO, message = "tar fallback extraction error: ${e.message}"))
+                                        }
+                                                return isUbuntuInstalled()
                                 }
+
+                                            private fun configureUbuntuEnvironment() {
+                                                try {
+                                                    val etcDir = File(etcDir, "etc").apply {mkdirs() }
+                                                    val resolvConf = File(etcDir, "resolv.conf")
+                                                    resolvConf.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 9.9.9.9\n")
+
+                                                    val hosts = File(etcDir, "hosts")
+                                                    hosts.writeText("127.0.0.1 localhost maas-ubuntu\n::1 localhost ip6-localhost ip6-loopback \n")
+
+                                                    val arch = getDeviceUbuntuArch()
+                                                    val mirror = if (arch == "arm64" || arch == "armhf") "https://ports.ubuntu.com/ubuntu-ports" else "https://archive.ubuntu.com/ubuntu"
+                                                    val secMirror = if (arch == "arm64" || arch=="armhf") "https://ports.ubuntu.com/ubuntu-parts" else "https://security.ubuntu.com/ubuntu"
+
+                                                    val aptSources = File(ubuntuDir, "etc/apt/sources.list.d/ubuntu.sources")
+                                                    if (aptSources.exists()) {
+                                                        val txt = aptSources.readText()
+                                                        val updated = txt
+                                                            .replace("http://azure.archive.ubuntu.com/ubuntu", mirror)
+                                                            .replace("http://archive.ubuntu.com/ubuntu", mirror)
+                                                            .replace("http://security.ubuntu.com/ubuntu", secMirror)
+                                                            .replace("http://ports.ubuntu.com/ubuntu-ports", mirror)
+                                                            .replace("https://azure.archive.ubuntu.com/ubuntu", mirror)
+                                                        aptSources.writeText(updated)
+                                                    }
+
+                                                    val traditionalSources = File(ubuntuDir, "etc/apt/sources.list")
+                                                    if (traditionalSources.exists()) {
+                                                        val txt = traditionalSources.readText()
+                                                        val updated = txt
+                                                            .replace("http://azure.archive.ubuntu.com/ubuntu", mirror)
+                                                            .replace("http://archive.ubuntu.com/ubuntu", mirror)
+                                                            .replace("http://security.ubuntu.com/ubuntu", secMirror)
+                                                            .replace("http://ports.ubuntu.com/ubuntu-ports", mirror)
+                                                            .replace("http://azure.archive.ubuntu.com/ubuntu", mirror)
+                                                        traditionalSources.writeText(updated)
+                                                    }
+
+                                                    val aptConfD = File(ubuntuDir, "etc/apt/apt.conf.d").apply {mkdirs()}
+                                                    val pipelineConf = File(aptConfD, "99pipeline")
+                                                    val pipelineConfig = """
+                                                        Acquire::http::Pipeline-Depth "0";
+                                                        Acquire::https::Pipeline-Depth "0";
+                                                        Acquire::http::No-Cache "true";
+                                                        Acquire::BrokenProxy "true";
+                                                        Acquire::http::Timeout "30";
+                                                        Acquire::https::Timeout "30";
+                                                        Acquire::Retries "3";
+                                                        Acquire::CompressionTypes::Order:: "gz";
+                                                        DPkg::Options {"--force-confdef"; "--force-confold";};
+                                                        """.trimIndent()+"\n"
+                                                    pipelineConf.writeText(pipelineConfig)
+                                                    File(aptConfD, "99fixbadproxy").writeText(pipelineConfig)
+
+                                                    val npmrcContent """
+                                                        registry = "https://registry.npmjs.org/
+                                                        fetch-retries=5
+                                                        fetch-retry-mintimeout=20000
+                                                        fetch-retry-maxtimeout = 120000
+                                                        audit = false
+                                                        fund = false
+                                                        prefer-offline=false
+                                                        """.trimIndent() +"\n"
+                                                    try {
+                                                        File(etcDir, "npmrc").writeText(npmrcContent)
+                                                        val rootDir = File(ubuntuDir, "root").apply { mkdirs() }
+
+                                                    }
+                                            }
                             }
                         }
                         }
