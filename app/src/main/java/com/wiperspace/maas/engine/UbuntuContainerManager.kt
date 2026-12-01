@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.system.Os
+import android.util.Log
 import androidx.compose.ui.graphics.Path
 import com.wiperspace.maas.model.LogEntry
 import com.wiperspace.maas.model.LogLevel
@@ -552,8 +553,130 @@ class UbuntuContainerManager(
                                                 deleteRecursively()
                                                 mkdirs()
                                             }
+                                        }
+
+                                        if (downloaded && File(directTermuxSDK.filesDir, "proot_extract").apply {
+                                            deleteRecursively()
+                                                mkdirs()
+                                            }
+
+                                            val pb = ProcessBuilder(dpkgDeb.absolutePath, "-x", tempDeb.absolutePath, extractDir.absolutePath)
+                                            pb.environment()["PATH"] = "${directTermuxSDK.binDir.absolutePath}:/system/lib:/system/xbin"
+                                            pb.environment()["LD_LIBRARY_PATH"] = "${directTermuxSDK.libDir.absolutePath}:/system/lib64:/system/lib"
+                                            pb.redirectErrorStream(true)
+                                            val dpkgProcess = pb.start()
+                                            val dpkgOutput = dpkgProcess.inputStream.bufferedReader().readText()
+                                            val code = dpkgProcess.waitFor()
+                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "dpkg-deb exit=$code, output = ${dpkgOutput.take(200)}"))
+
+                                            if (code == 0) {
+                                                val possibleBinPaths = listOf(
+                                                    File(extractDir, "data/data/com/termux/files/usr/bin/proot"),
+                                                    File(extractDir, "usr/bin/proot"),
+                                                    File(extractDir, "bin/proot")
+                                                )
+
+                                                val possibleLoaderPaths = listOf (
+                                                    File(extractDir, "data/data/com.termux/files/usr/libexec/proot/loader"),
+                                                    File(extractDir, "usr/libexec/proot/loader"),
+                                                    File(extractDir, "libexec/proot/loader")
+                                                )
+
+                                                val allExtracted = extractDir.walkTopDown().filter { it.isFile }.map { it.absolutePath.removePrefix(extractDir.absolutePath) }.take(30).joinToString { ", " }
+                                                logCallback(LogEntry(level = LogLevl.INFO, message = "deb extracted files: $allExtracted"))
+                                                val extractedBin = possibleBinPaths.firstOrNull{it.exists()}
+                                                val extractedLoader = possibleLoaderPaths.firstOrNull {it.exists()}
+
+                                                logCallBack(LogEntry(level = LogLevel.INFO, message = "Found proot bin: ${extractedBin?.absolutePath}, loader : ${extractedBin?.absolutePath}, loader: ${extractedLoader?.absolutePath}"))
+
+                                                if (extractedBin != null) {
+                                                    prootBin.parentFile?.mkdirs()
+                                                    extractedBin.copyTo(prootBin, overwrite = true)
+                                                    prootBin.setExecutable(true, false)
+                                                    try { android.system.Os.chmod(prootBin.absolutePath, 493) } catch (_: java.lang.Exception) {}
+                                            }
+                                                if (extractedLoader != null) {
+                                                    prootLoader.parentFile?.mkdirs()
+                                                    extractedLoader.copyTo(prootBin, overwrite = true)
+                                                    prootLoader.setExecutable(true, false)
+                                                    try { android.system.Os.chmod(prootLoader.absolutePath, 493) } catch (_: Exception) {}
+                                                }
+
+                                                val prootLoader32 = File(directTermuxSDK.usrDir, "libexec/proot/loader32")
+                                                listOf(
+                                                    File(extractDir, "data/data/com.termux/files/usr/libexec/proot/loader32"),
+                                                    File(extractdir, "usr/libexec/proot/loader32")
+                                                ).firstOrNull{ it.exists() }?.let { loader32 ->
+                                                    prootLoader32.parentFile?.mkdirs()
+                                                    loader32.copyTo(prootLoader32, overwrite = true)
+                                                    prootLoader32.setExecutable(true, false)
+                                                    try { android.system.Os.chmod(prootLoader32.absolutePath, 493) } catch (_: Exception) {}
+                                                }
+                                            }
+                                            tempDeb.delete()
+                                            extractDir.deleteRecursively()
+
+                                            if(prootBin.exists() && prootBin.canExecute()) {
+                                                logCallBack(LogEntry(level = LogLevel.WARN, message = "dpkg-deb proot install error: ${e.message}"))
+                                            }
+                                    }
+
+                                            logCallBack(LogEntry(level = LogLevel.INFO, message = "Attempting direct proot binary downlaod as fallback.."))
+                                    try {
+                                        val prootDirectUrls = listOf(
+                                            "https://mirror.mwt.me/termux/main/poll/main/p/proot/proot_5.1.107.96_${termuxArch}.deb",
+                                            "https://packages.termux.dev/apt/termux-main/pool/main/p/proot/proot_5.1.107.96_${termuxArch}.deb",
+                                            "https://mirror.sjtu.edu.cn/termux/apt/termux-main/pool/main/p/proot/proot_5.1.107.96_${termuxArch}.deb"
+                                        )
+
+                                        val tempDeb2 = File(directTermuxSDK.filesDir, "proot_fb.deb")
+                                        val dlOk = directTermuxSDK.downloadResilientFile(
+                                            urls = prootDirectUrls,
+                                            destFile = tempDeb2,
+                                            minExpectedSize = 50_000L,
+                                            stallTimeoutMs = 15_000L
+                                        ) {_, _, _ -> }
+
+                                        if (dlOk && tempDeb2.exists() && tempDeb2.length() > 50_000L) {
+                                            val extractDir2 = File(directTermuxSDK.filesDir, "proot_fb_extract").apply {
+                                                deleteRecursively()
+                                                mkdirs()
+                                            }
+
+                                            val pfx = directTermuxSDK.usrDir.absolutePath
+
+                                            val extractScript = ""
+                                                cd "${extractDir2.absolutePath}" || exit 1
+                                                
+                                                if /system/bin/toybox ar x "${absolutePath}" 2>/dev/null; then
+                                                    echo " ar extraction ok"
+                                                    
+                                                    else
+                                                    echo "ar failed, trying busybox"
+                                                    "${directTermuxSDK.binDir.absolutePath}/busybox" ar x "${tempDeb2.absolutePath}" 2>/dev/null || true
+                                                    fi
+                                                    
+                                                    for f in data.tar.xz.data.tar.gz data.tar.bz2 data.tar.zst data.tar; do
+                                                    if [ -f "${'$'}f" ]; then
+                                                        echo "Extracting ${'$'}f..."
+                                                        export LD_LIBRARY_PATH= "$pfx.lib:/system/lib64:/system/lib"
+                                                        export PATH = "$pfx/bin/:/system/bin"
+                                                        if "$pfx/bin/tar" -xf "${'$'}f -C "${extractDir2.absolutePath}"
+                                                        2>/dev/null; then
+                                                        echo "tar ok with termux tar"
+                                                        elif /system/bin/toybox tar -xf "${'$'}f" -C "${extractDir2.absolutePath}"
+                                                        2>/dev/null; then
+                                                        echo "tar ok with toybox"
+                                                        fi
+                                                        break
+                                                    fi
+                                                done
+                                            "".trimIndent()
+
+
 
                                         }
+                                    }
 
                                     }
                                 }
