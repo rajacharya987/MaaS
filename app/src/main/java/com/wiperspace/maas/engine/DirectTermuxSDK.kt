@@ -1325,7 +1325,7 @@ class DirectTermuxSDK(
         // 3. High-speed GitHub proxy mirrors
         urls.add("https://hub.gitmirror.com/https://github.com/termux/termux-packages/releases/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
         urls.add("https://ghproxy.net/https://github.com/termux/termux-packages/releases/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
-    urls.add("https://hub.gitmirror.com/https://github.com/termux-packages/releases/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
+        urls.add("https://mirror.ghproxy.com/https://github.com/termux/termux-packages/releases/download/bootstrap-2026.09.27-r1%2Bapt.android-7/bootstrap-$arch.zip")
         urls.add("https://hub.gitmirror.com/https://github.com/termux/termux-packages/releases/download/bootstrap-2026.04.26-r1%2Bapt.android-7/bootstrap-$arch.zip")
         return urls.distinct()
     }
@@ -1523,6 +1523,7 @@ class DirectTermuxSDK(
             )
             refreshState()
             android.util.Log.d("Maas", "cloudflared already installed at ${cloudflaredReal.absolutePath}")
+            logCallback(LogEntry(level = LogLevel.SUCCESS, message = "cloudflared already installed at ${cloudflaredReal.absolutePath}"))
             return true
         }
         if (!isCloudflaredInstallingLock.compareAndSet(false, true)) {
