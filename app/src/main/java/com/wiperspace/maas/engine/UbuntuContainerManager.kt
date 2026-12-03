@@ -910,13 +910,789 @@ class UbuntuContainerManager(
                                                     try {
                                                         File(etcDir, "npmrc").writeText(npmrcContent)
                                                         val rootDir = File(ubuntuDir, "root").apply { mkdirs() }
+                                                        File(rootDir, ".npmrc").WriteText(npmrcContent)
+                                                    } catch (_: Exception) {}
 
+                                                    try {
+                                                        val uTmp = File(ubuntuDir, "tmp").apply {mkdirs() }
+                                                        Os.chmod(uTmp.absolutePath, 511)
+                                                        val uShm = File(ubuntuDir, "dev/shm").apply {mkdirs() }
+                                                        Os.chmod(uShm.absolutePath, 511)
+                                                        val runMysqld = File(ubuntuDir, "run/mysqld").apply {mkdirs()}
+                                                        Os.chmod(runMysqld.absolutePath, 511)
+                                                        val varRunMysqld = File(ubuntuDir, "var/run/mysqld").apply {mkdirs()}
+                                                        Os.chmod(varRunMysqld.absolutePath, 511)
+
+                                                        val startMariaDbFIle = File(ubuntuDir, "root/start_mariadb.sh")
+                                                        if (!startMariaDbFIle.exists()) {
+                                                            startMariaDbFile.writeText(
+                                                                """
+                                                                    #!/bin/bash
+                                                                    mkdir -p /run/mysqld /var/run/mysqld /tmp
+                                                                    chmod 777 /run/mysqld /var/run/mysqld /tmp 2>/dev/null
+                                                                    exec mariadbd \
+                                                                        --user=mysql \
+                                                                        --datadir=/var/lib/mysql \
+                                                                        --socket=/run/mysqld/mysqld.sock \
+                                                                        --pid-file=/run/mysqld/mysqld.pid \
+                                                                        --innodb-flush-method=fsync \
+                                                                        --bind-address=0.0.0.0 \
+                                                                        --port=3306 \
+                                                                        --skip-grant-tables
+                                                                        """.trimIndent() + "\n"
+                                                            )
+
+                                                            startMariaDbFIle.setExecutable(true,false)
+                                                            try {
+                                                                Os.chmod(startMariaDbFIle.absolutePath, 493) } catch (_: Exception) {}
+                                                        }
+
+                                                        val catch(_: Exception) {}
+
+                                                        val debconfD= File(ubuntuDir, "etc/debconf.conf")
+                                                        if (!debconfD.exists()) {
+                                                            debconfD.writeText("Config: configdb\nFrontend: Noninteractive\n")
+                                                        }
+                                                        File(etcDir, "timezone").writeText("Etc/UTC\n")
+                                                        val envFile = File(etcDir, "environment")
+                                                        if (!envFile.exists() || !envFile.readText().contains("DEBIAN_FRONTEND")) {
+                                                            envFile.writeText("DEBIAN_FRONTEND=noninteractive\nTZ=Etc\nLANG=C.UTF-8\nNODE_OPTIONS=--dns-result-order=ipiv4first\nPATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin\n/")
+                                                        }
+
+                                                        val groupFile = File(etcDir, "group")
+                                                        if (groupFile.exists() {
+                                                            var groupText = groupFile.readText()
+                                                                val gridsToAdd = mutableSetOf(
+                                                                    0, 3001, 3002, 3003, 3004, 3005, 3006, 3011, 3012, 9997
+                                                                )
+
+                                                                try {
+                                                                    File("/proc/self/status").forEachLine { line ->
+                                                                        if(line.startsWith("Groups:")) {
+                                                                            line.substringAfter("Groups:").trim().split("\\s+".toRegex()).forEach { part ->
+                                                                                part.toIntOrNull()?.let { gridsToAdd(it) }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } catch (_: Exception) {}
+                                                                for (g in 1000..1099) {
+                                                                    gridsToAdd.add(g)
+                                                                }
+                                                                for (g in 2000..2002) {
+                                                                    gridsToAdd.add(g)
+                                                                }
+                                                                try {
+                                                                    val uid = android.os.Process.myUid()
+                                                                    gridsToAdd.add(uid)
+                                                                    gridsToAdd.add(uid+10000)
+                                                                    gridsToAdd.add(20000 + (uid & 100000))
+                                                                    gridsToAdd.add(50000 + (uid % 100000))
+                                                                } catch (_: Exception) {}
+
+                                                                var updatedGroup = false
+                                                                for (gid in gridsToAdd) {
+                                                                    if (!groupText.contains(":$gid:")) {
+                                                                        groupText += "aid_$gid:x:$gid:root\n"
+                                                                        updatedGroup = true
+                                                                    }
+                                                                }
+                                                                if(updatedGroup) {
+                                                                    groupFile.writeText(groupText)
+                                                                }
+                                                            })
+
+                                                            val localBin = File(ubuntuDir, "usr/local/bin").apply { mkdirs() }
+                                                            val sudoFile = File(localBin, "sudo")
+                                                            sudoFile.writeText("#!/bin/sh\nexec \"\$@\"\n")
+                                                            sudoFile.setExecutable(true, false)
+                                                            sudoFile.setReadable(true, false)
+                                                        try {
+                                                            Os.chmod(sudoFile.absolutePath, 493) } catch (_: Exception) {}
+
+                                                        val sbinDir = File(ubuntuDir, "usr/sbin").apply {mkdirs()}
+                                                        val policyRcd = File(sbinDir, "policy-rc.d")
+                                                        policyRcd.writeText("#!/bin/sh\nexit 101\n")
+                                                        policyRcd.setExecutable(true,false)
+                                                        policyRcd.setReadable(true, false)
+
+                                                        try {Os.chmod(policyRcd.absolutePath, 493)} catch (_: Exception) {}
+
+                                                        val updateRcd = File(sbinDir, "update-rc.d")
+                                                        if (!updateRcd.exists() || !updateRcd.canExecute()) {
+                                                            updateRcd.writeText("#!/bin/sh\nif [-x /usr/bin/perl ] && [-f /usr/sbin/update-rc.d.real]; then\n exec /usr/sbin/update-rc.d.real \"\$@\"\nif\nexit 0\n")
+                                                            updateRcd.setExecutable(true, false)
+                                                            updateRcd.setReadable(true, false)
+                                                            try {Os.chmod(updateRcd.absolutePath, 493) } catch (_: Exception) {}
+                                                        }
+                                                        val debconfDir = File(ubuntuDir, "usr/share/debconf").apply {mkdirs() }
+                                                        val debconfFrontend = File(debconfDir, "frontend")
+                                                        val debconfFrontendPerl = File(debconfDir, "frontend.perl")
+                                                        val confmoduleFile = File(debconfDir, "confmodule")
+                                                        val confmoduleSh = File(debconfDir, "confmodule.sh")
+
+                                                        val genuineDebconfFrontend = """
+                                                            #!/usr/bin/perl
+                                                            use warnings;
+                                                            use strict;
+                                                            use Debconf::Db;
+                                                            use Debconf::Template;
+                                                            use Debconf::AutoSelect qw(:all);
+                                                            use Debconf::Log qw(:all);
+                                                            
+                                                            Debconf::Db->load;
+                                                            
+                                                            debug developer => "frontend started";
+                                                            my ${'$'}frontend=make_frontend();
+                                                            
+                                                            shift @ARGV if ${'$'} ARGV[0] eq '--';
+                                                            
+                                                            my ${'$'}package;
+                                                            my ${'$'}no_title=0;
+                                                            my ${'$'}root=${'$'}ENV{DPKG_ROOT} // '';
+                                                            if (${'$'}ENV{DEBCONF_PACKAGE}) {
+                                                                ${'$'}package=${'$'}ENV{DEBCONF_PACKAGE};
+                                                             }
+                                                             
+                                                             elsif(${'$'} ARGV[0]=~m!^.*/(.*?)\.(?:postinst|postrm|prerm)${'$'}!){
+                                                             ${'$'}package = ${'$'}1;
+                                                             my ${'$'}action=${'$'}ARGV[1];
+                                                             ${'$'}no_title=1 if ${'$'}action eq 'triggered';
+                                                             }
+                                                             
+                                                             elsif(-e "${'$'}root/var/lib/dpkg/tmp.ci/control") {
+                                                                open (my ${'$'}control, "<", "${'$'}root/var/lib/dpkg/tmp.ci/control") || die "Debconf: unable to open control file: ${'$'}!";
+                                                                while(<${'$'}control>) {
+                                                                if (/^Package: (.*)/) {
+                                                                    ${'$'}package = ${'$'}1;
+                                                                    last;
+                                                                }
+                                                             }
+                                                             close ${'$'} control;
+                                                             if (! exists ${'$'}ENV{PERL_DL_NONLAZY} || ! ${'$'}ENV{PERL_DL_NONLAZY}) {
+                                                             warn "PERL_DL_NONLAZY is not set, if debconf is running from a preinst script, this is not safe";
+                                                             }
+                                                    } 
+                                                    else {
+                                                            ${'$'}package='';
+                                                            dubug developer=> 'Trying to find a temmplates file..';
+                                                            sub trytemplate {
+                                                                my ${'$'}fn=shift;
+                                                                debug developer => "Trying ${'$'}fn";
+                                                                if (-e ${'$'}fn ) {
+                                                                    debug developer =? "I guess it is ${'$'}fn";
+                                                                    Debconf::Template->Load(${'$'}package);
+                                                                    return 1,
+                                                                }
+                                                                else {
+                                                                        return;
+                                                                }
+                                                            }
+                                                            
+                                                            unless (trytemplate("${'$'}ARGV[0].templates")) {
+                                                                unless (${'$'ARGV[0]=~m/(.*)config${'$'}/ && trytemplete("${'$'} {1}templates")) {
+                                                                    unless(${'$'}AGV[0]=~m!^(?:.*/)?(.*)! && trytemplete("/usr/share/debconf/templated/${'$'}{1}.templates")) {
+                                                                        debug developer => "Couldn't find a templates file."
+                                                        }
+                                                        }
+                                                            }
+                                                    }
+                                                    
+                                                    debug developer => "frontend running, package name is s${'$'}package";
+                                                    ${'$'}frontend->default_title(${'$'}package) if length ${'$'}package and not ${'$'} no_title;
+                                                    ${'$'}frontend-> info(undef);
+                                                    
+                                                    if('$'}ARGV[0] =~/^(.*[.\/])(?:preinst|postinst|prerm|postrm)${'$'}/) {
+                                                    my ${'$'}base=${'$'}1;
+                                                    my ${'$'}templates=${'$'}case."templates";
+                                                    Debconf::Templates->load(${'$'}templates, ${'$'}package)
+                                                        if -e ${'$'}templates;
+                                                    }
+                                                    
+                                                    if(${'$'}ARGV[0] =~/^(/*[.\/])(?:postinst|preinst)${'$'}/) {
+                                                    my ${'$'}base=${'$'}1;
+                                                    my ${'$'}config=${'$'}base."config";
+                                                    if(-e ${'$'}config) {
+                                                        my ${'$'}version=${'$'}ARGV[2]
+                                                        if (! defined(${'$'}version)) {
+                                                        ${'$'}version='';
+                                                        }
+                                                        
+                                                        my ${'$'}confmoudle=make_confmodule(${'$'}config,
+                                                            "configure",${'$'}version);
+                                                            
+                                                        ${'$'}confmodule->owner(${'$'}package);
+                                                        1 while (${'$'}confmodule->communicate);
+                                                        exit ${'$'}confmodule->exitcode if ${'$'}confmodule->exitcode > 0;
                                                     }
                                             }
-                            }
-                        }
-                        }
+                                            
+                                            my ${'$'}confmodule=make_confmodule(@ARGV);
+                                            ${'$'}confmodule->owner(${'$'}package);
+                                            
+                                            1 while (${'$'confmodule->communicate};
+                                            ${'$'}frontend->shutdown;
+                                            
+                                            Debconf::Db->save;
+                                            exit ${'$'}confmodule-> exitcode;
+                                            """.trimIndent()+"\n"
 
-                }
-    }
-}
+                                                        val safeConfmodule = """
+                                                            #!/bin/sh
+                                                            export DEBIAN_FRONTEND=noninteractive
+                                                            export DEBCONF_NONINTERACTIVE_SEEN=true
+                                                            export TZ=Etc/UTC
+                                                            -db_cmd() {RET =""; return 0; }
+                                                            db_capb() {_db_cmd "CAPB $@;}
+                                                            db_reset() {_db_cmd "RESET $@";}
+                                                            db_title() {_db_cmd "TITLE $@";}
+                                                            db_input() {_db_cmd "INPUT $@";}
+                                                            db_beginblock() {_db_cmd "BEGINBLOCK $@";}
+                                                            db_endblock() {_db_cmd "ENDBLOCK $@";}
+                                                            db_go() (_db_cmd " GOD $@";}
+                                                            db_get() {
+                                                                case "$1" in
+                                                                *tzdata/Areas*) RET="Etc" ;;
+                                                                *tzdate/Zones*) RET="UTC" ;;
+                                                                *) RET ="";;
+                                                                esac
+                                                                return 0
+                                                            }
+                                                            
+                                                            db_register() {_db_cmd "REGISTER $@";}
+                                                            db_unregister() {_db_cmd "UNREGISTER $@";}
+                                                            db_subst() {_db_cmd "SUBST $@";}
+                                                            db_fset() {_db_cmd "FSET $@";}
+                                                            db_fget() {_db_cmd "FGET $@";}
+                                                            db_purge() {_db_cmd "PURGE $@";}
+                                                            db_metget() {_db_cmd "METAGET $@";}
+                                                            db_version() {RET = "2.0"; return 0;}
+                                                            db_clear() {_db_cmd "CLEAR $@";}
+                                                            db_settitle() {_db_cmd "SETTITLE $@";}
+                                                            deb.info() {_db_cmd "INFO $@";}
+                                                            db_progress() {_db_cmd "PROGRESS $@";}
+                                                            db_INFO() {_db_cmd "DATE $@";}
+                                                            db_x_loadtempletefile() {_db_cmd "X_LOADTEMPLATEFILE $@";}
+                                                            db_text() {db_input $@;}
+                                                            db_stop() {return 0;}
+                                                        """.trimIndent() + "\n"
+
+                                                        debconfFrontendPerl.writeText(genuineDebconfFrontend)
+                                                        debconfFrontendPerl.setExecutable(true, false)
+                                                        debconfFrontendPerl.setReadable(true, false)
+                                                        try {
+                                                            Os.chmod(debconfFrontendPerl.absolutePath, 493) } catch (_: Exception) {}
+
+                                                        val hasPerl = File(ubuntuDir, "usr/bin/perl").exists()
+                                                        if (hasPerl) {
+                                                        debconfFrontend.writeText(genuineDebconfFrontend)}
+                                                        else {
+                                                            debconfFrontend.writeText(
+                                                                """
+                                                                    #!/bin/sh
+                                                                    if [-x /usr/bin/perl ] && [-f /usr/share/debconf/frontend.perl]; then
+                                                                        exec /usr/bin/perl /usr/share/debconf/frontend.perl "$@"
+                                                                    fi
+                                                                    export DEBIAN_FRONTEND=noninteractive
+                                                                    export DEBCONF_NONINTERACTIVE_SEEN=true
+                                                                    export TZ=ETC/UTC
+                                                                    exec "$@"
+                                                                    """.trimIndent() + "\n"
+                                                            )
+                                                            if (!confmoduleFile.exists()) {
+                                                            confmoduleFile.writeText(safeConfmodule)
+                                                            confmoduleSh.writeText(safeConfmodule)
+                                                            confmoduleFile.setReadable(true, false)
+                                                            confmoduleSh.setReadable(true, false)
+                                                        }
+                                                        }
+                                                        debconfFrontend.setExecutable(true, false)
+                                                        debconfFrontend.setReadable(true, false)
+                                                        try { Os.chmod(debconfFrontend.absolutePath, 493)} catch (_: Exception) {}
+
+                                                        val dpkgCfDir = File(ubuntuDir, "etc/dpkg/dpkg.cfg.d").apply {mkdirs()}
+                                                        val dpkgForceFile = File(dpkgCfDir, "99force-confold")
+                                                        dpkgForceFile.writeText("force-confdef\nforce-confold\n")
+
+                                                        val aptConDir = File(ubuntuDir, "etc/apt/apt.conf.d").apply {mkdirs()}
+                                                        val aptNonInteractive = File(aptConDir, "99noninteractive")
+                                                        aptNonInteractive.writeText("Dpkg::Options {\n \"--force-confdef\";\n \"--force-confold\";\n}\nAPT::Get::Assume-Yes \"true\";\n)
+                                                                val tzFile = File(ubuntuDir, "etc/timezone")
+                                                        tzFile.writeText("Etc/UTC\n")
+
+                                                        val fakeProcDir = File(filesDir, "fake_proc").apply {mkdirs() }
+                                                        val fakeStatFile = File(fakeProcDir, "stat")
+                                                        if(!fakeStatFile.exists() || fakeStatFile.length() < 50L ) {
+                                                            val fakeStatContent ="""
+                                                                cpu 1000 10 1000 100000 100 10 10 0 0 0
+                                                                cpu0 500 5 500 50000 50k 5 5 0 0 0
+                                                                cpu1 500 5 500 50000 50 5 5 0 0 0
+                                                                intr 1000 0 0 0
+                                                                ctxt 1000
+                                                                btime 1700000000
+                                                                processes 1000
+                                                                procs_running 1
+                                                                procs_blocked 0
+                                                                softirq 1000 0 1000 0 0 0 0 0 0 0 0
+                                                                """.trimIndent()+"\n"
+                                                            fakeStatFile.writeText(fakeStatContent)
+                                                            fakeStatFile.setReadable(true , false)
+                                                            try { Os.chmod(fakeStatFile.absolutePath, 420) } catch (_: Exception) {}
+                                                    }
+
+                                                        val fakeUptimeFIle = File(fakeProcDir, "uptime")
+                                                        if (!fakeUptimeFIle.exists() || fakeUptimeFIle.length() < 5L)) {
+                                                            fakeUptimeFIle.writeText("36000.00 36000.00\n")
+                                                            fakeUptimeFIle.setReadable(true, false)
+                                                            try { Os.chmod(fakeUptimeFIle.absolutePath, 420) } catch {_: Exception ) {}
+                                                        }
+
+                                                            val wwwDir = File(ubuntuDir, "www")
+                                                            try {
+                                                                val pb = ProcessBuilder("/system/bin/sh", "-c", "chmod -R 755 ${wwwDir.absolutePath} 2>/dev/null; true")
+                                                                pb.start().waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                                                            } catch (_: Exception) {}
+                                                    }
+
+                                                        val sslCertsDir = File(ubuntuDir, "etc/ssl/certs").apply {mkdirs()}
+                                                        val caCersFile = File(sslCertsDir, "ca-certificated.crt")
+                                                        val hostCertPem = File(directTermuxSDK.usrDir, "etc/tls/cert.pem")
+                                                        if (!caCersFile.exists() || caCersFile.length() < 1000L) {
+                                                        try {
+                                                            hostCertPem.copyTo(caCertsFile, overwrite = true)
+                                                            caCersFile.setReadable(true, false)
+                                                            try {
+                                                            hostCertPem.copyTo(caCersFile, overwrite = true)
+                                                            caCersFile.setReadable(true, false) }
+                                                            etcSslCertPem.setReadable(true, false)
+                                                            try { Os.chmod(etcSslCertPem.absolutePath, 420)} catch (_: Exception) {}
+                                                        }
+
+                                                        val rootDir = File(ubuntuDir, "root").apply {mkdirs() }
+                                                            val bashrc = File(rootDir, ".bashrc")
+                                                            val bashrcContent = """
+                                                                export TERM=xterm-256color
+                                                                export COLORTERM=truecolor
+                                                                export LANG=C.UTF-8
+                                                                export DEBIAN_FRONTEND=noninteractive
+                                                                export TZ=Etc/UTC
+                                                                export PATH="/root/.local/root/.claude/bin:/local/sbin:/usr/local/bin:/usr/sbin:/bin:${'$'}PATH"
+                                                                export PS1='\[\033[01;32m\]root@maas-ubuntu\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]#'
+                                                                rm -f /var/bin/dpkg/lock* /var/lib/apt/lists/lock /var/cache/apt/archives/lock 2>/dev/null
+                                                                alias ll='ls -la --color=auto'
+                                                                alias sites='cd /root/sites 2>/dev/null || cd /sites'
+                                                                alias uploads='cd /root/uploads 2>/dev/null || cd /uplaods'
+                                                                alias update='apt-get update && apt-get upgrade -y'
+                                                                alias fix-dpkg='rm -f /var/lib/dpkg/lock* /var/lib/apt/lists/lock /var/cache/apt/archives/lock 2>/dev/null; DEBIAN_FRONTEND=noninteractive dpkg --configure -a'
+                                                                alias fix-apt='rm -f /var/lib/apt/lists/* /var/cache/apt/archives/partial/* /var/lib/dpkg/lock* 2>/dev/null && apt-get update'
+                                                                alias fix-npm='npm cache clean --force 2>/dev/null; rm -rf /root/.npm/_cache /tmp/.npm-cache 2>/dev/null && echo "npm cache cleaned Successfully"'
+                                                                alias fix-all='fix-dpkg && fix-apt && fix-npm'
+                                                                 [ -f /root/.local/bin/claude] && alias claude='/root/.local/bin/claude'
+                                                                 
+                                                                 export NODE_OPTIONS="--dns-result-order=ipv4first"
+                                                                 export NPM_CONFIG_AUDIT=false
+                                                                 export NPM_CONFIG_FUND=false
+                                                                 export NPM_CONFIG_FETCH_RETRIES=5
+                                                                 
+                                                                 if ! comand -v docker &>/dev/null; then
+                                                                    alias docker='echo "Hint: install Docker or Podman CLI via: apt update && apt install -y podman-docker docker.io"'
+                                                                    fi
+                                                                    
+                                                                    if [-z "${'$'}MAAS_BANNER_SHOWN"] && [[${'$'}- == *i* ]]; then
+                                                                        export MAAS_BANNER_SHOWN=1
+                                                                        echo -e "\033[1;32m MaaS Mobile | Ubuntu 24.04 LTS (PRoot Container) \033[0m"
+                                                                        fi
+                                                                    """.trimIndent() + "\n"
+                                                            bashrc.writeText(bashrcContent)
+
+                                                            val profileFile = File(rootDirm ".profile")
+                                                            if (!profiltFile.exists() || !profileFile.readText().contains(".bashrc")) {
+                                                                profileFile.writeText(
+                                                                    """
+                                                                        if ["${'$'}BASH"]; then
+                                                                            if [-f ~/.bashrc]; then
+                                                                            . ~/.bashrc
+                                                                        fi
+                                                                    fi
+                                                                    mesg n 2> /dev/null || true
+                                                                    """.trimIndent() + "\n"
+                                                                )
+                                                            }
+
+                                                            try {
+                                                            val localBinDir = File(rootDir, ".local/bin").apply {mkdirs()}
+                                                                val claudeWrapper = File(localBinDir, "claude")
+                                                                val claudeOrig = File(localBinDir, "claude.orig")
+                                                                val versionsDir = File(rootDir, "./local/share/claude/versions")
+
+                                                                if (claudeWrapper.exists()) {
+                                                                    val isOurWrapper = try {
+                                                                        claudeWrapper.readText().contains("1049h")
+                                                                    } catch (_: Exception) {false}
+
+                                                                    if (!isOurWrapper) {
+                                                                    try {
+                                                                        if (claudeOrig.exists()) claudeOrig.delete()
+                                                                        claudeWrapper.renmeTo(claudeOrig)
+                                                                    } catch (_: Exception) {}
+                                                                    }
+                                                                }
+
+                                                                if (versionsDir.exists() || claudeOrig.exists() || claudeWrapper.exists()) {
+                                                                    val wrapperScript ="""
+                                                                        #!/bin/bash
+                                                                        REAL_BIN=""
+                                                                        if [ -f "/root/.local/share/claude/versions/2.1.286"]; then
+                                                                        REAL_BIN ="/root/.local/share/claude/versions/2.1.286"
+                                                                        else
+                                                                        REAL_BIN=${'$'}(ls -t /root/.local/share/claude/versions/* 2?/dev/null | head -n 1)
+                                                                        fi
+                                                                        if [-z "${'$'}REAL_BIN"] || [ ! -f "${'$'}REAL_BIN" ]; then
+                                                                            echo "Claude binary not found"
+                                                                            exit 1
+                                                                        fi
+                                                                        
+                                                                        IS_TTY=0
+                                                                        if [-t 1]; then
+                                                                            IS_TTY =1
+                                                                        fi
+                                                                        case "${'$'}1" in
+                                                                            --version|-v|--help|-h|doctor|update)
+                                                                                IS_TTY=0
+                                                                                ;;
+                                                                        esac
+                                                                        
+                                                                        if ["${'$'}IS_TTY" -eq 1]; then
+                                                                            printf '\033[?10491\033[?25h'
+                                                                }
+                                                                trap cleanup EXIT INT TERM HUP
+                                                                "${'$'}REAL_BIN" "${'$'}@"
+                                                                RET=${'$'}
+                                                                cleanup
+                                                                trap - EXIT INT TERM HUP
+                                                                exit ${'$'}RET
+                                                            else
+                                                                exec "${'$'}REAL_BIN" "${'$'}@"
+                                                            fi
+                                                            """.trimIndent() + "\n"
+
+                                                                    claudeWrapper.writeText(wrapperScript)
+                                                                    claudeWrapper.setExecutable(true, false)
+                                                                    claudeWrapper.setReadable(true, false)
+                                                                    try {Os.chmod(claudeWrapper.absolutePath, 493)} catch (_: Exception) {}
+                                                                }
+                                                            } catch (_: Exception) {}
+
+                                                            try {
+                                                            val uBin = File(ubuntuDir, "usr/local/bin/cloudflared")
+                                                                uBin.parentFile?.mkdirs()
+                                                                if (!uBin.exists() || uBin.length() < 10_000_000L) {
+                                                                    val arch = getDeviceUbuntuArch()
+                                                                    val cfUrl = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
+                                                                    directTermuxSDK.downloadResilientFile(
+                                                                        urls = listOf(cfUrl),
+                                                                        destFile = uBin,
+                                                                        minExpectedSize = 10_000_000L,
+                                                                        stallTimeoutMs = 25_000L
+                                                                    ) {_, _, _ ->}
+                                                                        if (uBin.exists()) {
+                                                                            uBin.setReadable(true, false)
+                                                                            try { val termuxCf = File(directTermuxSDK.binDir, "cloudflared")
+                                                                                if (!Cf.exists() || termuxCf.length() != uBin.length()){
+                                                                                    termuxCf.parentFile?.mkdirs()
+                                                                                    uBin.copyTo(termuxCf, overwrite = true)
+                                                                                    termuxCf.setExecutable(true, false)
+                                                                                    termuxCf.setExecutable(true, false)
+                                                                                    try { Os.chmod(termuxCf.absolutePath, 493)} catch (_: Exception) {}
+                                                                                }
+                                                                            } catch (_: Exception) {}
+                                                                        }
+                                                                }
+
+                                                                val aptSourcesDir = File(ubuntuDir, "etc/apt/sources.list.d").apply {mkdirs()}
+                                                                val cfList = File(aptSourcesDir, "cloudflared.list")
+                                                                if(!cfList.exists()){
+                                                                    cfList.writeText("deb https://pkg.cloudflare.com/cloudflared noble main\n")
+                                                                }
+                                                            } catch (_: Exception) {}
+                                                            } catch (_: Exception) {}
+                                                            }
+
+                                                    fun setupLauncherScript() {
+                                                        try {
+                                                            val pfx = directTermuxSDK.usrDir.absolutePath
+                                                            val prootBin = File (directTermuxSDK.binDir, "proot").absolutePath
+
+                                                            File(filesDir, "maas").mkdirs()
+                                                            File(filesDir, "maas/sites").mkdirs()
+                                                            File(filesDir, "maas/uploads").mkdirs()
+                                                            File(directTermuxSDK.usrDir, "tmp").mkdirs()
+
+                                                            File(ubuntuDir, "root").mkdirs()
+                                                            File(ubuntuDir, "root/maas").mkdirs()
+                                                            File(ubuntuDir, "root/sites").mkdirs()
+                                                            File(ubuntuDir, "root/uploads").mkdirs()
+
+                                                            configureUbuntuEnvironment()
+
+                                                            val scriptContent = """
+                                                                #!/system/bin/sh
+                                                                unset LD_PRELOAD
+                                                                unset APT_CONFIG
+                                                                unset DPKG_ADMINDIR
+                                                                unset PREFIX
+                                                                unset RESOLV_CONF
+                                                                
+                                                                mkdir -p "$pfx/tmp"
+                                                                
+                                                                if [-f "${ubuntuDir.absolutePath}/etc/group"]; then
+                                                                for gid in ${'$'}{id -G 2>/dev/null); do
+                                                                    if ! grep -q ":${'$'}{gid}:" "${ubuntuDir.absolutePath}/etc/group" 2>/dev/null;
+                                                                    then
+                                                                    ehco "aid_${'$'}{gid}:x:${'$'}{gid}:root" >> "${ubuntuDir, absolutePath}/etc/group" 2>/dev/null
+                                                                    fi
+                                                                done
+                                                            fi
+                                                            
+                                                            export PREFIX="$pfx"
+                                                            export PROOT_LOADER="$pfx/libexec/proot/loader"
+                                                            export PROOT_LOADER_32="$pfx/libexec/proot/loader32"
+                                                            export PROOT_TMP_DIR="$pfx/tmp"
+                                                            export LD_LIBRARY_PATH="$pfx/lib:/system/lib64:/system/lib"
+                                                            export PATH="$pfx/bin:/system/bin"
+                                                            
+                                                            UBUNTU_DIR="${ubuntuDir.absolutePath}"
+                                                            
+                                                            DNS1=${'$'}(getprop net.dns1 2>/dev/null)
+                                                            DNS2=${'$'}(getprop net.dns2 2>/dev/null)
+                                                            CONF="${ubuntuDir.absolutePath}/etc/resolv.conf"
+                                                            echo "nameserver 1.1.1.1" > "${'$'}CONF" 2>/dev/null
+                                                            echo "nameserver 8.8.8.8" >> "${'$'}CONF" 2>/dev/null
+                                                            [ -n "${'$'}DNS1" ] && ["${$}DNS1" != "10.0.2.3"] && echo "nameserver ${'$'} DNS1" >> "${'$'}CONF" 2>/dev/null
+                                                            [-n "${'$'}DNS2"] && echo "nameserver ${'$'}DNS2">> "${'$'}"CONF" 2>/dev/null
+                                                            if [ -z "${'$'}DNS1"] && [-f /system/bin/qemu-props]; then
+                                                            echo "nameserver 10.0.2.3" >> "${'$'}CONF" 2>/dev/null
+                                                            fi
+                                                            
+                                                            SDCARD_BIND=""
+                                                            if [-d "/sdcard"] && ls /sdcard >/dev/null 2>&1; then
+                                                                SDCARD_BIND="-b /sdcard"
+                                                            fi
+                                                            
+                                                            export HOME=/root
+                                                            export LANG=C.UTF-8
+                                                            export DEBIAN_FRONTEND=noninteractive
+                                                            export TZ=Etc/UTC
+                                                            export TERM = xterm-256color
+                                                            export PATH = /root/.local/bin:/.claude/bin:/usr/local/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+                                                            if [! -x "$prootBin" ]; then
+                                                                echo "[MaaS Containter Engine] PRoot binary not found or not executable at $prootBin"
+                                                                exit 137
+                                                                fi
+                                                                
+                                                                rm -f "${ubuntuDir.absolutePath}/var/lib/dpkg/lock" \
+                                                                      "${ubuntuDir.absolutePath}/var/lib/dpkg/lock-frontend" \
+                                                                      "${ubuntuDir.absolutePath}/var/lib/apt/lists/lock" \
+                                                                      "${ubuntuDir.absolutePath}/var/cache/apt/archives/lock" 2>/dev/null
+                                                                      
+                                                                      if [${'$'}# -eq 0]; then
+                                                                        exec "$prootBin" \
+                                                                        --kill-on-exit \
+                                                                        --link2syslink \
+                                                                        -0 \
+                                                                        -r "${ubuntuDir.absolutePath}" \
+                                                                        -b /dev \
+                                                                        -b /proc \
+                                                                        -b "${filesDir.absolutePath}/fake_proc/stat:/proc/stat" \
+                                                                        -b "${filesDir.absolutePath}/fake_proc/uptime:/proc/uptime" \
+                                                                        -b /sys \
+                                                                        -b /system \
+                                                                        ${'$'}SDCARD_BIND \
+                                                                        -b "${filesDir.absolutePath}/maas:/root/maas" \
+                                                                        -b "${filesDir.absolutePath}/maas/sites:/root/sites" \
+                                                                        -b "${filesDir.absolutePath}/maas/uploads:/root/uploads" \
+                                                                        -w /root \
+                                                                        /bin/bash --login
+                                                                      else
+                                                                        if ["${'$'}1" = "-c" ]; then
+                                                                            shift
+                                                                        fi
+                                                                        exec "$prootBin" \
+                                                                            --kill-on-exit \
+                                                                            --link2symlink \
+                                                                            0 \
+                                                                            -r "${ubuntuDir.absolutePath}" \
+                                                                            -b /dev \
+                                                                            -b /proc \
+                                                                            -b "${filesDir.absolutePath}/fake_proc/stat:/proc/stat" \
+                                                                            -b "${filesDir.absolutePath}/fake_proc/uptime:/proc/uptime" \
+                                                                            -b /sys \
+                                                                            -b /system \
+                                                                            ${'$'}SDCARD_BIND \
+                                                                            -b "${filesDir.absolutePath}/maas:/root/sites" \
+                                                                            -b "${filesDir.absolutePath}/maas/sites:/root/sites" \
+                                                                            -b "${filesDir.absolutePath}/maas/uploads:/root/uploads" \
+                                                                            -w /root \
+                                                                            /bin/bash -c "${'$'}*"
+                                                                            fi
+                                                                            """.trimIndent() + "\n"
+
+                                                            launcherScript.writeText(scriptContent)
+                                                            launcherScript.setExecutable(true, false)
+                                                            launcherScript.setReadable(true, false)
+                                                            try { Os.chmod(launcherScript.absolutePath, 493) catch (_: Exception) {}
+                                                                val termuxUbuntu = File(directTermuxSDK.binDir, "ubuntu")
+                                                                termuxUbuntu.writeText(scriptContent)
+                                                                termuxUbuntu.setExecutable(true, false)
+                                                                termuxUbuntu.setReadable(true, false)
+                                                                try {Os.chmod(termuxUbuntu.absolutePath, 493)} catch (_: Exception) {}
+                                                        } catch (_: Exception) {}
+                                                    }
+                                                        fun getUbuntuShellPath(): String {
+                                                        return launcherScript.absolutePath
+                                                        }
+
+                                                        fun cleanDpkgLocks() {
+                                                            try {
+                                                                val locks = listOf(
+                                                                    File(ubuntuDir, "var/lib/dpkg/lock")
+                                                                    File(ubuntuDir, "var/lib/dpkg/lock-frontend"),
+                                                                    File(ubuntuDir, "var/lib/apt/lists/lock"),
+                                                                    File(ubuntuDir, "var/cache/apt/archives/lock")
+                                                                )
+                                                                locks.ForEach {if (it.exists()) it.delete()}
+                                                            } catch (_: Exception) {}
+                                                        }
+
+                                                        fun kilAllContainerProcesses() {
+                                                            try {
+                                                                val pb = ProcessBuilder(
+                                                                    "/system/bin/sh",
+                                                                    "-c",
+                                                                    "killall -9 proot 2>/dev/null; pkill -9 -f proot 2>/dev/null; pkill -9 -f dpkg 2>/dev/null; pkill -9 -f apt 2>/dev/null; pkill -9 -f perl 2>/dev/null; pill -9 -f pa, 2>/dev/null; true"
+                                                                )
+                                                                val p = p.start()
+                                                                p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                                                            } catch (_: Exception) {}
+                                                        }
+
+                                                        fun healDpkg() {
+                                                            try {
+                                                                cleanDpkgLocks()
+                                                                val prootBin = File(directTermuxSDK.binDir, "proot")
+                                                                if (prootBin.exists() && prootBin.canExecute()) {
+                                                                    val pfx = directTermuxSDK.usrDir.absolutePath
+                                                                    val pb = ProcessBuilder(
+                                                                        "/system/bin/sh",
+                                                                        "-c",
+                                                                        "${prootBin.absolutePath} --link2symlink -0 -r ${ubuntuDir.absolutePath} -b /dev -b /proc -b ${fileDir.absolutePath}/fake_proc/stat:/proc/stat-b
+                                                                        ${filesDir.absolutePath}/fake_proc/uptime:/proc/uptime -b /sys -w /root /usr/bin/dpkg --configure -a"
+                                                                    )
+                                                                    val env = pb.environment()
+                                                                    env["PREFIX"] = pfx
+                                                                    env["PROOT_LOADER"] = "$pfx/libexec/proot/loader"
+                                                                    env["PROOT_LOADER32"] = "$pfx/libexec/proot/loader32"
+                                                                    env["PROOT_TMP_DIR"] = "$pfx/tmp"
+                                                                    env["LD_LIBRARY_PATH"] = "$pfx/lib:/system/lib64:/system/lib"
+                                                                    env["PATH"] ="$pfx/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                                                                    env["DEBIAN_FRONTEND"] = "noninteractive"
+                                                                    env["DEBCONF_NONINTERACTIVE_SEEN"] ="true"
+                                                                    env.remove("DEBIAN_HAS_FRONTEND")
+                                                                    val p = pb.start()
+                                                                    p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+                                                                }
+                                                            } catch (_: Exception) {}
+                                                        }
+
+                                                        fun restartContainer(onFinished: () -> Unit = {}) {
+                                                            scope.launch (Dispatchers.IO) {
+                                                                logCallBack(LogEntry(level = logLevel.WARN, message = "Restarting ubuntu container machine..."))
+                                                                killAllContainerProcesses()
+                                                                cleanDpkgLocks()
+                                                                setupLauncherScript()
+                                                                healDpkg()
+                                                                logCallBack(LogEntry(level = LogLevel.INFO, message ="Ubuntu container successfully restarted and locks cleared."))
+                                                                onFinished()
+                                                            }
+                                                        }
+
+                                                        fun executeInUbuntu(
+                                                            command: String,
+                                                            onOutputLine: (String) -> Unit = {},
+                                                            onComplete: (Int, String) -> Unit = {_, _ -> }
+                                                        ) {
+                                                            scope.launch (Dispatchers.IO ) {
+                                                                val pdfx = directTermuxSDK.usrDir.absolutePath
+                                                                val prootBin = File(directTermuxSDK.binDir, "proot")
+
+                                                                val cmd = listOf(
+                                                                    prootBin.absolutePath,
+                                                                    "--link2symlink",
+                                                                    "-0",
+                                                                    "-r", ubuntuDir.absolutePath,
+                                                                    "-b","/dev"
+                                                                    "-b","/proc",
+                                                                    "-b", "${filesDir.absolutePath}/fake_proc/stat:/proc/stats",
+                                                                    "-b", "${filesDir.absolutePath}/fake_proc/uptime:/proc/uptime",
+                                                                    "-b", "/sys",
+                                                                    "-b", "/system",
+                                                                    "-w", "/root",
+                                                                    "/usr/bin/env", "-i",
+                                                                    "HOME=/root",
+                                                                    "LAND=C.UTF-8",
+                                                                    "DEBIAN_FRONTEND=coninteractive",
+                                                                    "TZ=Etc/UTC",
+                                                                    "PATH = /root/.local/bin:/root/.claude/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin,
+                                                                    "/bin/bash", "-c", command
+                                                                )
+
+                                                                try {
+                                                                    val pb = ProcessBuilder(cmd)
+                                                                    val env = pb.environment()
+                                                                    env["PREFIX"]= pfx
+                                                                    env ["PROOT_LOADER"] = "$pfx/libexec/proot/loader"
+                                                                    env["PROOT_LOADER_32"] ="$pfx/libexec/proot/loader32"
+                                                                    env["PROOT_TMP_DIR"] = "$pfx/tmp"
+                                                                    env ["PROOT_TMP_DIR"] ="$pfx/lib:/system/lib64:/system/lib"
+                                                                    env ["PATH"] = "$pfx/bin:/system/bin"
+                                                                    pb.redirectErrorStream(true)
+
+                                                                    val process = pb.start()
+                                                                    val fullOutput = StringBuilder()
+                                                                    val reader = BufferedReader(
+                                                                        InputStreamReader(process.inputStream))
+                                                                    var line: String ?
+                                                                    while (reader.readLine().also {line = it } ! = null) {
+                                                                        line?.let { 1 ->
+                                                                        fullOutput.appendLine(1)
+                                                                        withContext(Dispatchers.Main) {
+                                                                            onOutputLine(1)
+                                                                        }
+                                                                        }
+                                                                    }
+
+                                                                    val code = process.waitFor()
+                                                                    withContext(Dispatchers.Main) {
+                                                                        onComplete(code, fullOutput.toString().trim())
+                                                                    }
+                                                                } catch (_: Exception) {
+                                                                    withContext((Dispatchers.Main)) {
+                                                                        onOutputLine("Error executing in Ubuntu ${e.message}")
+                                                                        onComplete(-1, e.message ?."Execution error")
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                            }
+                                                        }
+                                                            }
+                                                            }
+                                                            }
+                                                        }
+                                                            }
+                                                        }
+
+                                                        }}
+                                                    }
+
+                                            }
