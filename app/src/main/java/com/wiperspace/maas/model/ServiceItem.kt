@@ -1,12 +1,13 @@
 package com.wiperspace.maas.model
 
-enum class ServiceType(val displayName: String, val iconName: String)
-{
+enum class ServiceType(val displayName: String, val iconName: String) {
     STATIC_WEB("Static Website", "web"),
     PHP_APP("PHP / Web App", "language"),
     NODE_API("Node.js / REST API", "code"),
-    PYTHON_WORKER("SQLite Database", "storage"),
-    MARIADB_SQL("Redis KV Store", "cached"),
+    PYTHON_WORKER("Python Worker", "terminal"),
+    SQLITE_DB("SQLite Database", "storage"),
+    MARIADB_SQL("MariaDB / MySQL", "dns"),
+    REDIS_KV("Redis KV Store", "cached"),
     CUSTOM("Custom Microservice", "settings_ethernet")
 }
 
@@ -32,10 +33,12 @@ data class ServiceItem (
     val status : ServiceStatus = ServiceStatus.STOPPED,
     val port : Int,
     val domain : String? = null,
-    val DirectoryPath : String = "",
+    val isPublicTunnel : Boolean = false,
+    val tunnelUrl : String? = null,
+    val directoryPath : String = "",
     val autoRestart: Boolean = true,
-    val CreatedAt : Long = System.currentTimeMillis(),
-    val Metrics: ServiceMetrics = ServiceMetrics(),
+    val createdAt : Long = System.currentTimeMillis(),
+    val metrics: ServiceMetrics = ServiceMetrics(),
     val envVars : Map<String, String> = emptyMap(),
     val customRoutes : List<HttpRouteMock> = emptyList()
 )

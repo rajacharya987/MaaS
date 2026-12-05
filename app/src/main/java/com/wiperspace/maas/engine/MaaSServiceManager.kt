@@ -1,9 +1,7 @@
 package com.wiperspace.maas.engine
 
 
-import android.app.Service
 import android.content.Context
-import android.text.style.TabStopSpan
 import com.wiperspace.maas.model.HttpRouteMock
 import com.wiperspace.maas.model.LogEntry
 import com.wiperspace.maas.model.LogLevel
@@ -17,7 +15,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.handleCoroutineException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedReader
@@ -33,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 class MaaSServiceManager (
     private val context: Context,
-    private val storageManager: MaaSServiceManager,
+    private val storageManager: MaaSStorageManager,
     val tunnelManager: CloudflareTunnelManager,
     private val logCallback: (LogEntry) -> Unit
 ) {
@@ -46,7 +43,7 @@ class MaaSServiceManager (
     var totalRequestsCount: Long =0L
         private set
     var onLaunchWorkload: ((ServiceItem) -> Unit)? = null
-    var onStopworkload: ((ServiceItem) -> Unit)? = null
+    var onStopWorkload: ((ServiceItem) -> Unit)? = null
 
     init {
         seedInitialService()
@@ -77,7 +74,7 @@ class MaaSServiceManager (
     }
 
     private fun seedInitialService() {
-        val initialList = ListOf(
+        val initialList = listOf(
             ServiceItem(
                 id = "srv_welcome_web",
                 name = "welcome-portal",
@@ -92,27 +89,27 @@ class MaaSServiceManager (
             ),
             ServiceItem(
                 id = "srv_products_api",
-                name = "mircoservice-api",
+                name = "microservice-api",
                 description = "Node.js REST API with JSON response",
                 type = ServiceType.NODE_API,
                 status = ServiceStatus.STOPPED,
                 port = 4000,
                 domain = null,
                 isPublicTunnel = false,
-                customRoutes = ListOf(
-                    HttpRouteMock("/api/v1/health", "GET",  200, "{\"status\":\"healthy\",\"uptime\":\"99.9%\"}"),
-                    HttpRouteMock("/api/v1/data", "GET", 200, "{\"node\":\"Cellix-Node-01\", \workload\":\"active\"}")
+                customRoutes = listOf(
+                    HttpRouteMock("/api/v1/health", "GET", 200, "{\"status\":\"healthy\",\"uptime\":\"99.9%\"}"),
+                    HttpRouteMock("/api/v1/data", "GET", 200, "{\"node\":\"Cellix-Node-01\", \"workload\":\"active\"}")
                 ),
 
                 metrics = ServiceMetrics(requestsCount = 48, uptimeSeconds = 300, memoryUsageMb = 18.5f)
             ),
 
             ServiceItem(
-                if = "srv_main_db",
-                 name = "sqlite-cluster-db",
+                id = "srv_main_db",
+                name = "sqlite-cluster-db",
                 description = "Primary SQLite Database with Users & Deployments tables",
                 type = ServiceType.SQLITE_DB,
-                status = Service.ONLINE,
+                status = ServiceStatus.ONLINE,
                 port = 5432,
                 domain = null,
                 isPublicTunnel = false,
@@ -122,7 +119,8 @@ class MaaSServiceManager (
                 id = "srv_redis_cache",
                 name = "redis-cache-layer",
                 description = "In-memory Key-Value Cache Store",
-                type = ServiceStatus.ONLINE,
+                type = ServiceType.REDIS_KV,
+                status = ServiceStatus.ONLINE,
                 port = 6379,
                 domain = null,
                 isPublicTunnel = false,
@@ -140,7 +138,7 @@ class MaaSServiceManager (
                 directoryPath = "/var/lib/mysql",
                 metrics = ServiceMetrics(requestsCount = 142, uptimeSeconds = 1200, memoryUsageMb = 48.0f)
             )
-        ).filter {it.port != 41860 && |it.name.contains("aapanel", ignoreCase = true)}
+        ).filter { it.port != 41860 && !it.name.contains("aapanel", ignoreCase = true) }
         _services.value = initialList
     }
 
@@ -152,27 +150,27 @@ class MaaSServiceManager (
         if (current.status == ServiceStatus.ONLINE) return
 
         updateServiceStatus(id, ServiceStatus.STARTING)
-        logCallback(LogEntry(serviceID = id, serviceName = current.name, level = LogLevel.INFO, message = "Starting service ${current.name} on port ${current.port}..."))
+        logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.INFO, message = "Starting service ${current.name} on port ${current.port}..."))
 
         var tunnelUrl: String? = current.tunnelUrl
         if (current.isPublicTunnel) {
             val cfg = tunnelManager.config.value
             tunnelUrl = if (cfg.mode == com.wiperspace.maas.engine.TunnelMode.CUSTOM_DOMAIN && (cfg.customDomain.isNotBlank() || cfg.tunnelToken.isNotBlank())) {
-                tunnelManager.startQuickTunnel ( current.port, current.name )
+                tunnelManager.startCustomTunnel(current.port, current.name)
             } else {
-                tunnelManager.startQuickTunnel (current.port, current.name)
+                tunnelManager.startQuickTunnel(current.port, current.name)
             }
-            logCallback(LogEntry(serviceID = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Cloudflare tunnel initiated -> $tunnelUrl "))
+            logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Cloudflare tunnel initiated -> $tunnelUrl"))
         }
         if (isPortListening(current.port)) {
             updateServiceStatus(id, ServiceStatus.ONLINE, tunnelUrl)
-            logCallback(LogEntry(serviceID = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port} (managed container process)"))
+            logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port} (managed container process)"))
             val watchdogJob = scope.launch {
                 while (isActive) {
                     kotlinx.coroutines.delay(4000)
                     if (!isPortListening(current.port)) {
-                        updateServiceStatus(id, SeviceStatus.STOPPED)
-                        logCallback(LogEntry(serviceID = id, serviceName = current.name, level = LogLevel.WARN, message = "Service ${current.name} (:${current.port} process terminated"))
+                        updateServiceStatus(id, ServiceStatus.STOPPED)
+                        logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.WARN, message = "Service ${current.name} (:${current.port}) process terminated"))
                         break
                     }
                 }
@@ -188,16 +186,16 @@ class MaaSServiceManager (
         if (isManagedDaemon) {
             onLaunchWorkload?.invoke(current)
             val launchJob = scope.launch {
-                var attempts =0
+                var attempts = 0
                 while (attempts < 16 && isActive) {
                     kotlinx.coroutines.delay(500)
                     if (isPortListening(current.port)) {
-                        updateServicesStatus(id, ServiceStatus.ONLINE, tunnelUrl)
-                        logCallback(LogEntry(serviceID = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.port}"))
+                        updateServiceStatus(id, ServiceStatus.ONLINE, tunnelUrl)
+                        logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port}"))
                         while (isActive) {
                             kotlinx.coroutines.delay(4000)
                             if (!isPortListening(current.port)) {
-                                updateServicesStatus(id, ServiceStatus.STOPPED)
+                                updateServiceStatus(id, ServiceStatus.STOPPED)
                                 break
                             }
                         }
@@ -207,19 +205,19 @@ class MaaSServiceManager (
                 }
                 if (!isPortListening(current.port)) {
                     updateServiceStatus(id, ServiceStatus.STOPPED)
-                    LogCallback= current.name, level = LogLevel.SUCCESS, message ="Service ${current.name} did not open port ${current.port}"))
+                    logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.WARN, message = "Service ${current.name} did not open port ${current.port}"))
                 }
             }
-            returnJobs[1] = launchJob
+            runningJobs[id] = launchJob
             return
         }
 
         val job = scope.launch {
             try {
-                val serverSocket = ServiceSocket(current.port).apply { reuseAddress = true}
+                val serverSocket = ServerSocket(current.port).apply { reuseAddress = true }
                 runningSockets[id] = serverSocket
                 updateServiceStatus(id, ServiceStatus.ONLINE, tunnelUrl)
-                logCallback(LogEntry(serverId = id, serverName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port}"))
+                logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port}"))
 
                 while (isActive) {
                     try {
@@ -233,19 +231,19 @@ class MaaSServiceManager (
                 }
             } catch (e: Exception) {
                 if (isPortListening(current.port)) {
-                    updateServicesStatus(id, ServiceStatus.ONLINE, tunnelUrl)
-                    logCallback(LogEntry(servicesId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port}"))
+                    updateServiceStatus(id, ServiceStatus.ONLINE, tunnelUrl)
+                    logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Service ${current.name} is ONLINE on port ${current.port}"))
                 } else {
                     updateServiceStatus(id, ServiceStatus.ERROR)
                     logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.ERROR, message = "Failed to bind port ${current.port}: ${e.message}"))
                 }
             }
         }
-        runningJobs[id] =job
+        runningJobs[id] = job
     }
 
     fun stopService(id: String) {
-        val current = _service.vallue.find {it.id == id} ?. return
+        val current = _services.value.find { it.id == id } ?: return
         runningJobs[id]?.cancel()
         runningJobs.remove(id)
         try {
@@ -253,12 +251,12 @@ class MaaSServiceManager (
         } catch (_: Exception) {}
         runningSockets.remove(id)
 
-        onStopworkload?.invoke(current)
+        onStopWorkload?.invoke(current)
         updateServiceStatus(id, ServiceStatus.STOPPED)
         logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.WARN, message = "Service ${current.name} stopped."))
     }
 
-    fun restartService(id, String) {
+    fun restartService(id: String) {
         stopService(id)
         startService(id)
     }
@@ -266,7 +264,7 @@ class MaaSServiceManager (
     fun deleteService(id: String) {
         stopService(id)
         _services.value = _services.value.filter { it.id != id }
-        logCallback(LogEntry(serviceID = id, level = LogLevel.SYSTEM, message = "Service $id deleted"))
+        logCallback(LogEntry(serviceId = id, level = LogLevel.SYSTEM, message = "Service $id deleted"))
     }
 
     fun updateService(
@@ -296,16 +294,16 @@ class MaaSServiceManager (
         name: String,
         type: ServiceType,
         port: Int,
-        domain : String?,
+        domain: String?,
         isPublicTunnel: Boolean,
         customCode: String? = null
     ): ServiceItem {
-        val id = "srv_" + UUID.randomUUID().toString().substring(0, 8 )
-        val siteFolder = File(storageManager.sitesDir, name).apply {mkdirs()}
+        val id = "srv_" + UUID.randomUUID().toString().substring(0, 8)
+        val siteFolder = File(storageManager.sitesDir, name).apply { mkdirs() }
 
         if (type == ServiceType.STATIC_WEB) {
-            vall code = customCode ?: """
-            <h1> deployed successfully on MaaS mobile !</h1>
+            val code = customCode ?: """
+                <h1> deployed successfully on MaaS mobile !</h1>
             """.trimIndent()
             File(siteFolder, "index.html").writeText(code)
         } else if (type == ServiceType.PHP_APP) {
@@ -318,7 +316,7 @@ class MaaSServiceManager (
                 <head>
                     <meta charset="UTF-8">
                     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <title><?= htmlspecialchars('${'$'}name') ?> • MaaS Mobile</title>
+                    <title><?= htmlspecialchars('$name') ?> • MaaS Mobile</title>
                     <style>
                         body { background: #0A0F1D; color: #F1F5F9; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 32px 16px; margin: 0; }
                         .container { max-width: 580px; margin: 0 auto; background: #111827; border: 1px solid #1F2937; border-radius: 12px; padding: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
@@ -332,10 +330,10 @@ class MaaSServiceManager (
                 <body>
                     <div class="container">
                         <div class="badge">PHP <?= phpversion() ?> ACTIVE</div>
-                        <h1><?= htmlspecialchars('${'$'}name') ?></h1>
+                        <h1><?= htmlspecialchars('$name') ?></h1>
                         <p style="color:#94A3B8; margin-top:0;">Hosted natively on MaaS Mobile Ubuntu Cloud (this is ganerated by ai)</p>
                         <div class="card">
-                            <div><strong>Server Port:</strong> :<?= ${'$'}{'$'}_SERVER['SERVER_PORT'] ?></div>
+                            <div><strong>Server Port:</strong> :<?= ${'$'}_SERVER['SERVER_PORT'] ?></div>
                             <div><strong>MariaDB / MySQL:</strong> <?= extension_loaded('mysqli') || extension_loaded('pdo_mysql') ? '<span class="status">Supported (pdo_mysql)</span>' : '<span style="color:#EF4444;">Not loaded</span>' ?></div>
                             <div><strong>Extensions:</strong> <?= extension_loaded('mbstring') ? 'mbstring ' : '' ?><?= extension_loaded('curl') ? 'curl ' : '' ?><?= extension_loaded('zip') ? 'zip ' : '' ?><?= extension_loaded('xml') ? 'xml' : '' ?></div>
                             <div><strong>Directory:</strong> <span class="mono"><?= __DIR__ ?></span></div>
@@ -343,7 +341,7 @@ class MaaSServiceManager (
                     </div>
                 </body>
                 </html>
-                """.trimIndent()
+            """.trimIndent()
             File(siteFolder, "index.php").writeText(code)
         }
 
@@ -361,7 +359,7 @@ class MaaSServiceManager (
         )
 
         _services.value = _services.value + item
-        logCallback(LogEntry(serviceID = id, serviceName = name, level = LogLevel.SUCCESS, message = "Provisioned new workload '$name' on port $port"))
+        logCallback(LogEntry(serviceId = id, serviceName = name, level = LogLevel.SUCCESS, message = "Provisioned new workload '$name' on port $port"))
         startService(id)
         return item
     }
@@ -374,7 +372,7 @@ class MaaSServiceManager (
 
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
-            val uri = if (parts.size > = 2) parts[1] else "/"
+            val uri = if (parts.size >= 2) parts[1] else "/"
 
             totalRequestsCount++
             incrementRequestMetric(serviceId)
@@ -387,140 +385,150 @@ class MaaSServiceManager (
                     serveMockApi(service, uri, output)
                 }
                 else -> {
-                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection" close \r\n\r\n{\"service\":\"${service.name}\",\"status\":\OK\",\"node\":\"Android-Maas\"}"
-                        output.write(resp.toByteArray(StandardCharsets.UTF_8))
+                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"service\":\"${service.name}\",\"status\":\"OK\",\"node\":\"Android-Maas\"}"
+                    output.write(resp.toByteArray(StandardCharsets.UTF_8))
                 }
             }
-        } catch (_: Exception) {}
-            finally {
-                try {
-                    {socket.close()} catch (_: Exception) {}
-                }
-            }
-
-            private fun serveStaticFile(service: ServiceItem, uri: String, out: OutputStream) {
-            val siteDir = File(service.DirectoryPath).canonicalFile
-                val cleanPath = uri.substringBefore('?').trimIndent('/')
-                val safeRelPath = if (cleanPath.isEmpty()) "index.html" else cleanPath
-                val file = File(siteDir, safeRelPath).canonicalFile
-
-                if (!file.path.startsWith(siteDir.path + File.separator) && file != siteDir) {
-                    val forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Type: text\plain\r\nConnection: close \r\n\r\n403 Forbidden: Access Denied"
-                    out.write(forbidden.toByteArray(StandardCharsets.UTF_8))
-                    return
-                }
-
-                if (file.exists() && !file.isDirectory) {
-                    val content = file.readBytes()
-                    val contentType = when (file.extension.lowercase()) {
-                        "html", "htm" -> "text/html"
-                        "css" -> "text/css"
-                        "js" -> "application/javascript"
-                        "json" -> "application/json"
-                        "png" -> "image/png"
-                        "jpg", "jpeg" -> "image/jpeg"
-                        else -> "text/plain"
-                    }
-                    val header =
-                        "HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\n\nContent-Length: ${content.size}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
-                    out.write(header.toByteArray(StandardCharsets.UTF_8))
-                    out.write(content)
-                } else {
-                    val notFound = "HTTP/1.1 404 Found\r\nContent-Type: text/html\r\nConnection: close \r\n\r\n<h1>404 not found</h1>"
-                    out.write(notFound.toByteArray(StandardCharsets.UTF_8))
-                }
-            }
-
-            private fun serveMockApi(service: ServiceItem, uri: String, out: OutputStream) {
-                val matchedRoute = service.customRoutes.find { it.path == uri }
-                val body = matchedRoute?.responseBody ?: """{"message": Welcome to ${service.name}", "endpoints":["/api/v1/data"], "timestamp": ${System.currentTimeMillis()}}"""
-                val status = matchedRoute?.statusCode ?: 200
-                val contentType = matchedRoute?.statusCode ?: "application/json"
-
-                val bytes = body.toByteArray(StandardCharsets.UTF_8)
-                val header = "HTTP/1.1 $status OK\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close \r\n\r\n"
-                out.write(header.toByteArray(StandardCharsets.UTF_8))
-                out.write(bytes)
-            }
-
-            private fun updateServiceStatus(id: String, status: ServiceStatus, tunnelUrl: String?=null) {
-                _services.value = _services.value.map {
-                    if (it.id == id) {
-                        it.copy(
-                            status = status,
-                            tunnelUrl = if (tunnelUrl != null) tunnelUrl else it.tunnelUrl
-                        )
-                    } else it
-                }
-            }
-
-            fun updateTunnelUrlForPort(port: Int, tunnelUrl: String?) {
-                val validUrl = if (!tunnelUrl.isNullOrEmpty() && (tunnelUrl.startsWith("http://") ||  tunnelUrl.startsWith("https://"))) tunnelUrl else null
-                _services.value = _services.value.map {
-                    it.copy(tunnelUrl = null, isPublicTunnel =false)
-                }
-            }
-
-            fun updateCustomDomainForPort(port: Int, customDomain: String) {
-                _services.value = _services.value.map {
-                    if (it.port == port) {
-                        it.copy(domain = customDomain)
-                    } else it
-                }
-            }
-
-            private fun incrementRequestMetric(id: String) {
-                _services.value = _services.value.map {
-                    if (it.id == id) {
-                        it.copy(metrics = it.metrics.copy(requestsCount = it.metrics.requestsCount + 1))
-                    } else it
-                }
-            }
-
-            fun registerCustomPortService(
-                name: String = "",
-                port: Int,
-                description: String = "Ubuntu Service on :$port",
-                startTunnelNow: Boolean = true
-            ): ServiceItem (
-                if (port == 41860 || name.contains("aapanel", ignoreCase = true)) {
-                    _services.value = _services.value.filter { it.port != 41860 && !it.name.contains("aapanel", ignoreCase = true) }
-                    return ServiceItem(id = "nano", name = "blocked", type = ServiceType.CUSTOM, status = ServiceStatus.STOPPED, port = port)
-                }
-                val effectiveName = if (name.isNotBlank()) name.trim() else "ubuntu-$port"
-                val cleanSubdomain = effectiveName.lowercase()
-                    .replace("[^a-z0-9-]".toRegex(), "-")
-                    .replace("-+".toRegex(), "-")
-                    .trim('-')
-                    .trim('-')
-                    .ifBlank { "srv-$port" }
-                val existing = _services.value.find { it.port = port}
-                val service = existing?.copy(
-                    name = if (name.ifNotBlank()) effectiveName else existing.name,
-                    status = ServiceStatus.ONLINE,
-                    isPublicTunnel = startTunnelNow
-                ) ?: ServiceItem(
-                    id = "src_ubuntu_$port",
-                    name = effectiveName,
-                    description = description,
-                    type = ServiceType.NODE_API,
-                    status = ServiceStatus.ONLINE,
-                    port = port,
-                    domain = "$cleanSubdomain.maas.internal",
-                    isPublicTunnel = startTunnelNow,
-                    metrics = ServiceMetrics(requestsCount = 0, uptimeSeconds = 1, memoryUsageMb = 14.5f)
-                )
-                if (existing == null)
-                    _services.value = _services.value + services
-            ) else {
-                _services.value = _services.value.map { if (it.port == port) service else it }
-            }
-            logCallback(LogEntry(
-                serviceId = service.id,
-                serviceName = service.name,
-                level = LogLevel.SUCCESS,
-                message = "Service registered for port :$port ($effectiveName)"
-            ))
-            return service
+        } catch (_: Exception) {
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {}
         }
     }
+
+    private fun serveStaticFile(service: ServiceItem, uri: String, out: OutputStream) {
+        val siteDir = File(service.directoryPath).canonicalFile
+        val cleanPath = uri.substringBefore('?').trimStart('/')
+        val safeRelPath = if (cleanPath.isEmpty()) "index.html" else cleanPath
+        val file = File(siteDir, safeRelPath).canonicalFile
+
+        if (!file.path.startsWith(siteDir.path + File.separator) && file != siteDir) {
+            val forbidden = "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n403 Forbidden: Access Denied"
+            out.write(forbidden.toByteArray(StandardCharsets.UTF_8))
+            return
+        }
+
+        if (file.exists() && !file.isDirectory) {
+            val content = file.readBytes()
+            val contentType = when (file.extension.lowercase()) {
+                "html", "htm" -> "text/html"
+                "css" -> "text/css"
+                "js" -> "application/javascript"
+                "json" -> "application/json"
+                "png" -> "image/png"
+                "jpg", "jpeg" -> "image/jpeg"
+                else -> "text/plain"
+            }
+            val header =
+                "HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\nContent-Length: ${content.size}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            out.write(header.toByteArray(StandardCharsets.UTF_8))
+            out.write(content)
+        } else {
+            val notFound = "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<h1>404 not found</h1>"
+            out.write(notFound.toByteArray(StandardCharsets.UTF_8))
+        }
+    }
+
+    private fun serveMockApi(service: ServiceItem, uri: String, out: OutputStream) {
+        val matchedRoute = service.customRoutes.find { it.path == uri }
+        val body = matchedRoute?.responseBody ?: """{"message":"Welcome to ${service.name}","endpoints":["/api/v1/health","/api/v1/data"],"timestamp":${System.currentTimeMillis()}}"""
+        val status = matchedRoute?.statusCode ?: 200
+        val contentType = matchedRoute?.contentType ?: "application/json"
+
+        val bytes = body.toByteArray(StandardCharsets.UTF_8)
+        val header = "HTTP/1.1 $status OK\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        out.write(header.toByteArray(StandardCharsets.UTF_8))
+        out.write(bytes)
+    }
+
+    private fun updateServiceStatus(id: String, status: ServiceStatus, tunnelUrl: String? = null) {
+        _services.value = _services.value.map {
+            if (it.id == id) {
+                it.copy(
+                    status = status,
+                    tunnelUrl = if (tunnelUrl != null) tunnelUrl else it.tunnelUrl
+                )
+            } else it
+        }
+    }
+
+    fun updateTunnelUrlForPort(port: Int, tunnelUrl: String?) {
+        val validUrl = if (!tunnelUrl.isNullOrBlank() && (tunnelUrl.startsWith("http://") || tunnelUrl.startsWith("https://"))) tunnelUrl else null
+        _services.value = _services.value.map {
+            if (it.port == port) {
+                it.copy(tunnelUrl = validUrl, isPublicTunnel = validUrl != null)
+            } else if (validUrl != null && it.tunnelUrl == validUrl) {
+                it.copy(tunnelUrl = null, isPublicTunnel = false)
+            } else it
+        }
+    }
+
+    fun clearAllTunnelUrls() {
+        _services.value = _services.value.map {
+            it.copy(tunnelUrl = null, isPublicTunnel = false)
+        }
+    }
+
+    fun updateCustomDomainForPort(port: Int, customDomain: String) {
+        _services.value = _services.value.map {
+            if (it.port == port) {
+                it.copy(domain = customDomain)
+            } else it
+        }
+    }
+
+    private fun incrementRequestMetric(id: String) {
+        _services.value = _services.value.map {
+            if (it.id == id) {
+                it.copy(metrics = it.metrics.copy(requestsCount = it.metrics.requestsCount + 1))
+            } else it
+        }
+    }
+
+    fun registerCustomPortService(
+        name: String = "",
+        port: Int,
+        description: String = "Ubuntu Service on :$port",
+        startTunnelNow: Boolean = true
+    ): ServiceItem {
+        if (port == 41860 || name.contains("aapanel", ignoreCase = true)) {
+            _services.value = _services.value.filter { it.port != 41860 && !it.name.contains("aapanel", ignoreCase = true) }
+            return ServiceItem(id = "none", name = "blocked", type = ServiceType.CUSTOM, status = ServiceStatus.STOPPED, port = port)
+        }
+        val effectiveName = if (name.isNotBlank()) name.trim() else "ubuntu-$port"
+        val cleanSubdomain = effectiveName.lowercase()
+            .replace("[^a-z0-9-]".toRegex(), "-")
+            .replace("-+".toRegex(), "-")
+            .trim('-')
+            .ifBlank { "srv-$port" }
+        val existing = _services.value.find { it.port == port }
+        val service = existing?.copy(
+            name = if (name.isNotBlank()) effectiveName else existing.name,
+            status = ServiceStatus.ONLINE,
+            isPublicTunnel = startTunnelNow
+        ) ?: ServiceItem(
+            id = "srv_ubuntu_$port",
+            name = effectiveName,
+            description = description,
+            type = ServiceType.NODE_API,
+            status = ServiceStatus.ONLINE,
+            port = port,
+            domain = "$cleanSubdomain.maas.internal",
+            isPublicTunnel = startTunnelNow,
+            metrics = ServiceMetrics(requestsCount = 0, uptimeSeconds = 1, memoryUsageMb = 14.5f)
+        )
+        if (existing == null) {
+            _services.value = _services.value + service
+        } else {
+            _services.value = _services.value.map { if (it.port == port) service else it }
+        }
+        logCallback(LogEntry(
+            serviceId = service.id,
+            serviceName = service.name,
+            level = LogLevel.SUCCESS,
+            message = "Service registered for port :$port ($effectiveName)"
+        ))
+        return service
+    }
+}
