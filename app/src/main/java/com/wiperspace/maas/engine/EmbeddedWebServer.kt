@@ -29,7 +29,7 @@ class EmbeddedWebServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
-    private val scope: CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(Dispatchers.IO)
     var isRunning: Boolean = false
         private set
 
@@ -42,133 +42,135 @@ class EmbeddedWebServer(
             isRunning = true
             logCallback(LogEntry(level = LogLevel.SYSTEM, message = "MaaS web engine listening on port $port"))
             serverJob = scope.launch {
-                try {
-                    val client = serverSocket?.accept() ?: break
-                    launch(Dispatchers.IO) {
-                        handleClient(client)
+                while (isActive && isRunning) {
+                    try {
+                        val client = serverSocket?.accept() ?: break
+                        launch(Dispatchers.IO) {
+                            handleClient(client)
+                        }
+                    } catch (e: Exception) {
+                        if (!isRunning) break
                     }
-                } catch (e: Exception) {
-                    if (!isRunning) break
                 }
             }
+        } catch (e: Exception) {
+            logCallback(LogEntry(level = LogLevel.ERROR, message = "Failed to bind server on port $port: ${e.message}"))
         }
-    } catch (e: Exception) {
-        logCallback(LogEntry(level = LogLevel.ERROR, message = "Failes to bind server on port $port: ${e.message}"))
     }
-}
 
-fun stop() {
-    isRunning = false
-    serverJob?.cancel()
-    serverJob = null
-    try {
-        serverSocket?.close()
-    } catch (_: Exception) {}
-    serverSocket = null
-    logCallback(LogEntry(level = LogLevel.SYSTEM, message = "MaaS web engine stopped on port $port"))
-}
-
-private fun handleClient(socket: Socket) {
-    try {
-        socket.soTimeout = 10000
-        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
-        val output = socket.getOutputStream()
-
-        val requestLine = reader.readLine() ?: return
-        val parts = requestLine.split(" ")
-        if (parts.size < 2) return
-        val method = parts[0].uppercase()
-        val fullPath = parts[1]
-
-        val headers = mutableListOf<String, String>()
-        var line: String?
-        var contentLength = 0
-        while (reader.readLine().also { line = it} != null) {
-            if (line.isNullOrEmpty()) break
-            val colonIdx = line!!.indexOf(':')
-            if (colonIdx > 0) {
-                val key = line!!.substring(0, colonIdx). trim().lowercase()
-                val value = line!!.substring(colonIdx + 1).trim()
-                headers[key] = value
-                if (key == "content-length") {
-                    contentLength = value.toIntOrNull() ?: 0
-                }
-            }
-        }
-
-        var body = ""
-        if (contentLength > 0) {
-            val charBuf = CharArray(contentLength)
-            var totalRead = 0
-            while (totalRead< contentLength) {
-                val read = reader.read(charBuf, totalRead, contentLength - totalRead)
-                if (read == -1) break
-                totalRead += read
-            }
-            body = String(charBuf, 0, totalRead)
-        }
-        routeRequest(method, fullPath, headers, body, output)
-    } catch (_: Exception) {
-    } finally {
+    fun stop() {
+        isRunning = false
+        serverJob?.cancel()
+        serverJob = null
         try {
-            socket.close()
+            serverSocket?.close()
         } catch (_: Exception) {}
-    }
-}
-
-private fun routeRequest(
-    method: String,
-    uri: String,
-    headers: Map<String, String>,
-    body: String,
-    out: OutputStream
-) {
-    val path = if (uri.contains("?")) uri.substring(0, uri.indexOf("?")) else uri
-    if (method == "OPTIONS") {
-        sendResponse(out, 204, "No Content", "text/plain", "")
-        return
+        serverSocket = null
+        logCallback(LogEntry(level = LogLevel.SYSTEM, message = "MaaS web engine stopped on port $port"))
     }
 
-    when {
-        path == "/" || path = "/index.html" -> {
-            sendResponse(out, 200, "OK", "text/html", getWebDashboardHtml())
-        }
-        path == "/api/status" -> {
-            val metrics = metricsCollector.collectMetrics(
-                serviceManager.getRunningCount(),
-                serviceManager.totalRequestsCount,
-                serviceManager.tunnelManager.tunnelStatue.value.publicUrl
-            )
+    private fun handleClient(socket: Socket) {
+        try {
+            socket.soTimeout = 10000
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+            val output = socket.getOutputStream()
 
-            val json = """
-                {
-                "status": "ONLINE",
-                "node": "Android-MaaS-01",
-                "cpu_percent": ${metrics.cpuLoadPercent},
-                "cpu_cores": ${metrics.cpuCores},
-                "ram_used_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.ramUsedGb)},
-                "ram_total_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.ramTotalGb)},
-                "storage_used_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.storageUsedGb)},
-                "storage_total_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.storageTotalGb)},
-                "network_rx_speed": "${metrics.formatSpeed(metrics.networkRxSpeedBytes)}",
-                "network_tx_speed": "${metrics.formatSpeed(metrics.networkTxSpeedBytes)}",
-                "battery_pct": ${metrics.batteryPercent},
-                "local_ip": "${metrics.localIpAddress}",
-                "tunnel_url": "${metrics.tunnelPublicUrl ?: ""}"
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val fullPath = parts[1]
+
+            val headers = mutableMapOf<String, String>()
+            var line: String?
+            var contentLength = 0
+            while (reader.readLine().also { line = it } != null) {
+                if (line.isNullOrBlank()) break
+                val colonIdx = line!!.indexOf(':')
+                if (colonIdx > 0) {
+                    val key = line!!.substring(0, colonIdx).trim().lowercase()
+                    val value = line!!.substring(colonIdx + 1).trim()
+                    headers[key] = value
+                    if (key == "content-length") {
+                        contentLength = value.toIntOrNull() ?: 0
+                    }
                 }
-            """.trimIndent()
-            sendResponse(out, 200, "OK", "application/json", json)
+            }
+
+            var body = ""
+            if (contentLength > 0) {
+                val charBuf = CharArray(contentLength)
+                var totalRead = 0
+                while (totalRead < contentLength) {
+                    val read = reader.read(charBuf, totalRead, contentLength - totalRead)
+                    if (read == -1) break
+                    totalRead += read
+                }
+                body = String(charBuf, 0, totalRead)
+            }
+            routeRequest(method, fullPath, headers, body, output)
+        } catch (_: Exception) {
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun routeRequest(
+        method: String,
+        uri: String,
+        headers: Map<String, String>,
+        body: String,
+        out: OutputStream
+    ) {
+        val path = if (uri.contains("?")) uri.substring(0, uri.indexOf("?")) else uri
+        if (method == "OPTIONS") {
+            sendResponse(out, 204, "No Content", "text/plain", "")
+            return
         }
 
-        path == "/api/services" -> {
-            val services = serviceManager.getAllServices()
-            val jsonArray = services.joinToString(",", "[", "]") {s ->
-                """
+        when {
+            path == "/" || path == "/index.html" -> {
+                sendResponse(out, 200, "OK", "text/html", getWebDashboardHtml())
+            }
+            path == "/api/status" -> {
+                val metrics = metricsCollector.collectMetrics(
+                    serviceManager.getRunningCount(),
+                    serviceManager.totalRequestsCount,
+                    serviceManager.tunnelManager.tunnelState.value.publicUrl
+                )
+
+                val json = """
+                    {
+                    "status": "ONLINE",
+                    "node": "Android-MaaS-01",
+                    "cpu_percent": ${metrics.cpuLoadPercent},
+                    "cpu_cores": ${metrics.cpuCores},
+                    "ram_used_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.ramUsedGb)},
+                    "ram_total_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.ramTotalGb)},
+                    "storage_used_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.storageUsedGb)},
+                    "storage_total_gb": ${String.format(java.util.Locale.US, "%.2f", metrics.storageTotalGb)},
+                    "network_rx_speed": "${metrics.formatSpeed(metrics.networkRxSpeedBytes)}",
+                    "network_tx_speed": "${metrics.formatSpeed(metrics.networkTxSpeedBytes)}",
+                    "battery_pct": ${metrics.batteryPercent},
+                    "battery_temp": ${metrics.batteryTemperature},
+                    "local_ip": "${metrics.localIpAddress}",
+                    "tunnel_url": "${metrics.tunnelPublicUrl ?: ""}"
+                    }
+                """.trimIndent()
+                sendResponse(out, 200, "OK", "application/json", json)
+            }
+
+            path == "/api/services" -> {
+                val services = serviceManager.getAllServices()
+                val jsonArray = services.joinToString(",", "[", "]") { s ->
+                    """
                     {
                         "id": "${s.id}",
                         "name": "${s.name}",
-                        "type": "${s.name}",
-                        "status": "${s.type.name}",
+                        "type": "${s.type.name}",
+                        "status": "${s.status.name}",
                         "port": ${s.port},
                         "domain": "${s.domain ?: ""}",
                         "tunnel_url": "${s.tunnelUrl ?: ""}",
@@ -176,119 +178,121 @@ private fun routeRequest(
                         "memory_mb": ${s.metrics.memoryUsageMb}
                     }
                     """.trimIndent()
-            } sendResponse(out, 200, "OK", "application/json", jsonArray)
-        }
-
-        path.startsWith("/api/services/start") && method == "POST" -> {
-            val authHeader = headers["authorization"]
-            if (!dbManager.verifyAuthToken(authHeader)) {
-                val errJson = """{"success":false, "error": "Unauthorized. Header 'Authorization Bearer <password>' required."}"""
-                sendResponse(out, 401, "Unauthorzied", "application/json", errJson)
-                return
-            }
-            val id = path.substringAfterLast("/")
-            serviceManager.startService(id)
-            sendResponse(out, 200, "OK", "application/json", "{\"success\":true}")
-        }
-        path.startsWith("/apt/services/stop") && method = "POST" -> {
-            val authHeader = headers["authorization"]
-            if (!dbManager.verifyAuthToken(authHeader)) {
-                val errJson = """{"success": false, "error": "Unauthorized. Header 'Authorization: Bearer <password>' required."}"""
-                sendResponse(out, 401, "Unauthorized", "application/json", errJson)
-                return
-            }
-            val id = path.substringAfterLast("/")
-            serviceManager.stopService(id)
-            sendResponse(out, 200, "OK", "application/json", "{\"success\":true}")
-        }
-
-        path.startsWith("/api/service/restart") && method == "POST" -> {
-            val authHeader = headers["authorization"]
-            if (!dbManager.verifyAuthToken(authHeader)) {
-                val errJson = """{"success":false, "error":"unauthorized. Header 'Authorization: Bearer <password>' required."}"""
-                sendResponse(out, 401, "Unauthorized", "application/json", errJson)
-                return
-            }
-            val id = path.substringAfterLast("/")
-            serviceManager.restartService(id)
-            sendResponse(out, 200, "OK", "application/json", "{\"success\":true}")
-        }
-        (path == "/api/database/query" || path = "/api/v1/sql") && method == "POST" -> {
-            val authHeader = headers["authorization"]
-
-            if (!dbManager.verifyAuthToken(authHeader)) {
-                val errJson = """{"success: false, "error":"Unauthorized. Header 'Authroziation: Bearer <password>' required."}"""
-                sendResponse(out, 401, "Unauthorized", "application/json", errJson)
-                return
-            }
-
-            var dbName = "main.db"
-            var sql = "SELECT * FROM users;"
-
-            if (body.isNotBlank()) {
-                try {
-                    val jsonBody = org.json.JSONObject(body)
-                    if (jsonBody.has("sql")) sql = jsonBody.getString("sql")
-                    if (jsonBody.has("database")) dbName = jsonBody.getString("database")
-                } catch (_: Exception) {
-                    sql = body.trim()
                 }
+                sendResponse(out, 200, "OK", "application/json", jsonArray)
             }
-            val result = dbManager.executeSql(dbName, sql)
-            val cols = result.columns.joinToString(",", "[", "]") {"\"$it\""}
-            val rows = result.rows.joinToSrting(",", "[", "]") { row ->
-                row.joinToString(",", "[", "]") {"\"${it.replace("\", ""\\\"").replace("\n", "")}\""
+
+            path.startsWith("/api/services/start") && method == "POST" -> {
+                val authHeader = headers["authorization"]
+                if (!dbManager.verifyAuthToken(authHeader)) {
+                    val errJson = """{"success":false,"error":"Unauthorized. Header 'Authorization: Bearer <password>' required."}"""
+                    sendResponse(out, 401, "Unauthorized", "application/json", errJson)
+                    return
                 }
+                val id = path.substringAfterLast("/")
+                serviceManager.startService(id)
+                sendResponse(out, 200, "OK", "application/json", "{\"success\":true}")
             }
-            val resp = """
-                {
-                "success": ${result.success},
-                "column": $cols,
-                "rows": $rows,
-                "affected": ${result.affectedRows},
-                "time_ms": ${result.executionTimeMs},
-                "error": "${result.errorMessage ?: ""}"
+            path.startsWith("/api/services/stop") && method == "POST" -> {
+                val authHeader = headers["authorization"]
+                if (!dbManager.verifyAuthToken(authHeader)) {
+                    val errJson = """{"success":false,"error":"Unauthorized. Header 'Authorization: Bearer <password>' required."}"""
+                    sendResponse(out, 401, "Unauthorized", "application/json", errJson)
+                    return
                 }
-            """.trimIndent()
-            sendResponse(out, 200, "OK", "application/json", resp)
+                val id = path.substringAfterLast("/")
+                serviceManager.stopService(id)
+                sendResponse(out, 200, "OK", "application/json", "{\"success\":true}")
             }
-        payh == "/api/redis" -> {
-            val entries = dbManager.redisGetAll()
-            val json = entries.joinToString(",", "[", "]") {e ->
-                """{"key":"${e.key}", "value":"${e.value.replace("\"", "\\\"")}", "type":"${e.type}"}"""
+
+            path.startsWith("/api/services/restart") && method == "POST" -> {
+                val authHeader = headers["authorization"]
+                if (!dbManager.verifyAuthToken(authHeader)) {
+                    val errJson = """{"success":false,"error":"Unauthorized. Header 'Authorization: Bearer <password>' required."}"""
+                    sendResponse(out, 401, "Unauthorized", "application/json", errJson)
+                    return
+                }
+                val id = path.substringAfterLast("/")
+                serviceManager.restartService(id)
+                sendResponse(out, 200, "OK", "application/json", "{\"success\":true}")
             }
-            sendResponse(out, 200, "OK", "application/json", json)
-        } else -> {
-            sendResponse(out, 404, "Not Found", "application/json", "{\"error\":\"Not found\"}")
+            (path == "/api/database/query" || path == "/api/v1/sql") && method == "POST" -> {
+                val authHeader = headers["authorization"]
+
+                if (!dbManager.verifyAuthToken(authHeader)) {
+                    val errJson = """{"success":false,"error":"Unauthorized. Header 'Authorization: Bearer <password>' required."}"""
+                    sendResponse(out, 401, "Unauthorized", "application/json", errJson)
+                    return
+                }
+
+                var dbName = "main.db"
+                var sql = "SELECT * FROM users;"
+
+                if (body.isNotBlank()) {
+                    try {
+                        val jsonBody = org.json.JSONObject(body)
+                        if (jsonBody.has("sql")) sql = jsonBody.getString("sql")
+                        if (jsonBody.has("database")) dbName = jsonBody.getString("database")
+                    } catch (_: Exception) {
+                        sql = body.trim()
+                    }
+                }
+                val result = dbManager.executeSql(dbName, sql)
+                val cols = result.columns.joinToString(",", "[", "]") { "\"$it\"" }
+                val rows = result.rows.joinToString(",", "[", "]") { row ->
+                    row.joinToString(",", "[", "]") {
+                        "\"${it.replace("\"", "\\\"").replace("\n", " ")}\""
+                    }
+                }
+                val resp = """
+                    {
+                    "success": ${result.success},
+                    "columns": $cols,
+                    "rows": $rows,
+                    "affected": ${result.affectedRows},
+                    "time_ms": ${result.executionTimeMs},
+                    "error": "${result.errorMessage ?: ""}"
+                    }
+                """.trimIndent()
+                sendResponse(out, 200, "OK", "application/json", resp)
+            }
+            path == "/api/redis" -> {
+                val entries = dbManager.redisGetAll()
+                val json = entries.joinToString(",", "[", "]") { e ->
+                    """{"key":"${e.key}","value":"${e.value.replace("\"", "\\\"")}","type":"${e.type}"}"""
+                }
+                sendResponse(out, 200, "OK", "application/json", json)
+            } else -> {
+                sendResponse(out, 404, "Not Found", "application/json", "{\"error\":\"Not found\"}")
+            }
         }
     }
-}
 
-private fun sendResponse(
-    out: OutputStream,
-    statusCode: Int,
-    statusText: String,
-    contentType: String,
-    body: String,
-    allowCors: Boolean = false
-) {
-    val bytes = body.toByteArray(StandardCharsets.UTF_8)
-    val corsHeader = if (allowCors) {
-        "Access-Control-Allow-Origin : *\r\n" +
-        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-        "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
-    } else ""
-    val header = "HTTP/1.1 $statusCode $statusText\r\n" +
-            "Content-Type: $contentType; charset = UTF-8\r\n" +
-            "Content-Length: ${bytes.size}\r\n" + corsHeader + "Connection: close\r\n\r\n"
-    out.write(header.toByteArray(StandardCharsets.UTF_8))
-    out.write(bytes)
-    out.flush()
-}
+    private fun sendResponse(
+        out: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        body: String,
+        allowCors: Boolean = false
+    ) {
+        val bytes = body.toByteArray(StandardCharsets.UTF_8)
+        val corsHeader = if (allowCors) {
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+        } else ""
+        val header = "HTTP/1.1 $statusCode $statusText\r\n" +
+                "Content-Type: $contentType; charset=UTF-8\r\n" +
+                "Content-Length: ${bytes.size}\r\n" + corsHeader + "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(StandardCharsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
 
-private fun getWebDashboardHtml(): String {
-    val adminToken = dbManager.getDatabaseCredentials().passwordToken
-    return """
+    private fun getWebDashboardHtml(): String {
+        val adminToken = dbManager.getDatabaseCredentials().passwordToken
+        return """
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -547,7 +551,7 @@ private fun getWebDashboardHtml(): String {
                     }
                 }
 
-                const sessionToken = "${'$'}adminToken";
+                const sessionToken = "$adminToken";
 
                 async function toggleService(action, id) {
                     await fetch('/api/services/' + action + '/' + id, {
