@@ -14,7 +14,7 @@ enum class LogLevel {
 
 data class LogEntry(
     val id: String = java.util.UUID.randomUUID().toString(),
-    val serviceID: String? = null,
+    val serviceId: String? = null,
     val serviceName: String? = null,
     val level: LogLevel = LogLevel.INFO,
     val message: String,
