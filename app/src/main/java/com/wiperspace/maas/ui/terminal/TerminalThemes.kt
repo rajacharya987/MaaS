@@ -3,7 +3,7 @@ package com.wiperspace.maas.ui.terminal
 import com.termux.terminal.TerminalColors
 import java.util.Properties
 
-enum class TerminalThemes(
+enum class TerminalTheme(
     val displayName: String,
     val bgHex: String,
     val fgHex: String,
@@ -14,13 +14,13 @@ enum class TerminalThemes(
         displayName = "MaaS Cyber",
         bgHex = "#0b0e14",
         fgHex = "#e6edf3",
-        cursorHex = "00ff9f",
+        cursorHex = "#00ff9f",
         colorsHex = listOf(
             "#161b22", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#f0f6fc",
             "#484f58", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#ffffff"
         )
     ),
-    MSTRIX(
+    MATRIX(
         displayName = "Matrix Green",
         bgHex = "#020703",
         fgHex = "#00ff66",
@@ -29,7 +29,8 @@ enum class TerminalThemes(
             "#051307", "#ff4444", "#00dd55", "#88ee44", "#00bb66", "#44eeaa", "#00ffcc", "#99ffaa",
             "#0b2b10", "#ff6666", "#00ff66", "#aaff66", "#33cc88", "#77ffcc", "#33ffff", "#ffffff"
         )
-    ), TOKYO_NIGHT(
+    ),
+    TOKYO_NIGHT(
         displayName = "Tokyo Night",
         bgHex = "#1a1b26",
         fgHex = "#c0caf5",
@@ -42,7 +43,7 @@ enum class TerminalThemes(
     DRACULA(
         displayName = "Dracula",
         bgHex = "#282a36",
-        fgHex = "#bd93f9",
+        fgHex = "#f8f8f2",
         cursorHex = "#bd93f9",
         colorsHex = listOf(
             "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
