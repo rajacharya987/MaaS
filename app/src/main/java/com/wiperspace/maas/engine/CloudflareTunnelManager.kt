@@ -1119,6 +1119,14 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         }
     }
 
+    private fun terminateCloudflaredProcesses(directTermuxSDK: DirectTermuxSDK? = null) {
+        val killCmd = "pkill -x cloudflared 2>/dev/null; pkill -x cloudflared-real 2>/dev/null; pkill -f '/usr/local/bin/cloudflared' 2>/dev/null; true"
+        try {
+            ProcessBuilder("sh", "-c", killCmd).start().waitFor()
+        } catch (_: Exception) {}
+        directTermuxSDK?.execute(killCmd)
+    }
+
     private fun startTunnelInternal(
         targetPort: Int,
         serviceName: String? = null,
@@ -1158,6 +1166,9 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
         activeTunnelJob = scope.launch(Dispatchers.IO) {
             try {
+                terminateCloudflaredProcesses(directTermuxSDK)
+                if (!isActive || tunnelSessionId.get() != mySessionId) return@launch
+
                 // Step 1: Ensure cloudflared binary is installed and matches host architecture
                 val currentArch = getDeviceArch()
                 var cloudflaredBin = if (directTermuxSDK != null) {
@@ -1604,12 +1615,8 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         } catch (_: Exception) {}
         if (tunnelRunning) {
             scope.launch(Dispatchers.IO) {
-                try {
-                    val p = ProcessBuilder("sh", "-c", "pkill -x cloudflared 2>/dev/null; pkill -x cloudflared-real 2>/dev/null; true").start()
-                    p.waitFor()
-                } catch (_: Exception) {}
+                terminateCloudflaredProcesses(directTermuxSDK)
             }
-            directTermuxSDK?.execute("pkill -x cloudflared 2>/dev/null; pkill -x cloudflared-real 2>/dev/null; true")
         }
         tunnelRunning = false
         _tunnelState.value = TunnelInfo(
