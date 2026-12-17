@@ -875,6 +875,7 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
             targetPort = targetPort,
             serviceName = serviceName,
             directTermuxSDK = directTermuxSDK,
+            logCallback = { addLog(it) },
             onProgress = onProgress,
             onComplete = { success, liveUrl, msg ->
                 if (success && liveUrl != null) {

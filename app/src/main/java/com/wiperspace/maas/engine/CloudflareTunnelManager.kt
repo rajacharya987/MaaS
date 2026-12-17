@@ -286,8 +286,18 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         if (trimmed.contains("Bearer ", ignoreCase = true)) {
             trimmed = trimmed.substringAfter("Bearer ").trim().split(" ", "\"", "'", "\n")[0]
         }
-        val jwtMatch = Regex("""ey[A-Za-z0-9_-]{30,}""").find(trimmed)
-        if (jwtMatch != null) return jwtMatch.value
+        val tokenMatch = Regex("""ey[A-Za-z0-9_+/=.-]{30,}""").find(trimmed)
+        if (tokenMatch != null) {
+            var candidate = tokenMatch.value.trimEnd('.', ',', ';', '"', '\'')
+            // Cloudflare tunnel tokens are unsegmented Base64 JSON (no dots) and require '=' padding
+            if (!candidate.contains('.')) {
+                val rem = candidate.length % 4
+                if (rem != 0) {
+                    candidate += "=".repeat(4 - rem)
+                }
+            }
+            return candidate
+        }
         val cfatMatch = Regex("""cfat_[A-Za-z0-9_-]{20,}""").find(trimmed)
         if (cfatMatch != null) return cfatMatch.value
         return trimmed
@@ -1276,9 +1286,10 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                     val runArch = getDeviceArch()
                     val canRunDirect = cloudflaredBin != null && cloudflaredBin.exists() && cloudflaredBin.canExecute() && isMatchingElfArch(cloudflaredBin, runArch)
                     val canRunUbuntu = isUbuntuAvailable && ubuntuCloudflared.exists() && ubuntuCloudflared.canExecute() && isMatchingElfArch(ubuntuCloudflared, runArch)
-                    // Prefer direct native execution with local quick-service proxy + pre-resolved edge IPs;
-                    // fall back to PRoot on attempt 2/4 if available and direct fails.
-                    val useUbuntuForAttempt = canRunUbuntu && (!canRunDirect || attempt == 2 || attempt == 4)
+                    // Prefer PRoot for named `--token` tunnels when available (native glibc DNS handles SRV/RPC),
+                    // otherwise prefer direct native execution with local quick-service proxy + pre-resolved edge IPs.
+                    val isNamedTokenTunnel = isCustom && !tunnelToken.isNullOrBlank()
+                    val useUbuntuForAttempt = canRunUbuntu && (!canRunDirect || (isNamedTokenTunnel && attempt == 1) || attempt == 2 || attempt == 4)
 
                     val tunnelSubArgs = mutableListOf("tunnel", "--no-prechecks", "--edge-ip-version", "4", "--protocol", protocol, "--ha-connections", "1", "--no-autoupdate")
                     if (!useUbuntuForAttempt) {
@@ -1286,11 +1297,9 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                             tunnelSubArgs.add("--quick-service")
                             tunnelSubArgs.add("http://127.0.0.1:$proxyPort")
                         }
-                        if (!(isCustom && !tunnelToken.isNullOrBlank())) {
-                            for (ep in edgeEndpoints) {
-                                tunnelSubArgs.add("--edge")
-                                tunnelSubArgs.add(ep)
-                            }
+                        for (ep in edgeEndpoints) {
+                            tunnelSubArgs.add("--edge")
+                            tunnelSubArgs.add(ep)
                         }
                     }
 
@@ -1322,7 +1331,8 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
                     attempt++
 
-                    logCallback(LogEntry(level = LogLevel.INFO, message = "Launching: ${cmdList.joinToString(" ")}"))
+                    val safeLogCmd = cmdList.joinToString(" ").replace(Regex("""(--token"?\s+"?)[^"\s]+("?)"""), "$1<redacted>$2")
+                    logCallback(LogEntry(level = LogLevel.INFO, message = "Launching: $safeLogCmd"))
 
                     val pb = ProcessBuilder(cmdList)
                     applyTunnelEnvironment(pb.environment(), binDir, libDir, workDir, usrDir, tmpDir, certFile, useUbuntuForAttempt)
@@ -1465,7 +1475,12 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                             } else {
                                 val liveUrl: String? = if (!customDomain.isNullOrBlank()) {
                                     val cleanCustom = customDomain.trim().removePrefix("https://").removePrefix("http://")
-                                    if ((l.contains(cleanCustom, ignoreCase = true) || l.contains("Registered tunnel connection", ignoreCase = true)) && !isErrLine) {
+                                    val connectedMatch = if (!tunnelToken.isNullOrBlank()) {
+                                        l.contains("Registered tunnel connection", ignoreCase = true)
+                                    } else {
+                                        l.contains(cleanCustom, ignoreCase = true) || l.contains("Registered tunnel connection", ignoreCase = true)
+                                    }
+                                    if (connectedMatch && !isErrLine) {
                                         "https://$cleanCustom"
                                     } else null
                                 } else {
@@ -2004,6 +2019,7 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         targetPort: Int,
         serviceName: String? = null,
         directTermuxSDK: DirectTermuxSDK? = null,
+        logCallback: (LogEntry) -> Unit = {},
         onProgress: (String) -> Unit = {},
         onComplete: (Boolean, String?, String) -> Unit
     ) {
@@ -2340,12 +2356,33 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                     isCustom = true,
                     customDomain = fullDomain,
                     tunnelToken = tunnelToken,
-                    logCallback = {}
+                    logCallback = logCallback
                 )
 
+                withContext(Dispatchers.Main) { onProgress("Registering Cloudflare Tunnel connector...") }
+                var connected = false
+                for (i in 0 until 50) {
+                    delay(500L)
+                    val st = _tunnelState.value
+                    if (st.status == TunnelStatus.CONNECTED && st.mode == TunnelMode.CUSTOM_DOMAIN) {
+                        connected = true
+                        break
+                    }
+                    if (st.status == TunnelStatus.ERROR && activeTunnelJob?.isActive != true) {
+                        break
+                    }
+                }
+
                 val liveUrl = "https://$fullDomain"
-                withContext(Dispatchers.Main) {
-                    onComplete(true, liveUrl, "Congratulations! Deployed successfully to $liveUrl")
+                if (connected) {
+                    withContext(Dispatchers.Main) {
+                        onComplete(true, liveUrl, "Deployed & connected to $liveUrl")
+                    }
+                } else {
+                    val reason = _tunnelState.value.error ?: _tunnelState.value.statusMessage
+                    withContext(Dispatchers.Main) {
+                        onComplete(false, null, "DNS updated, but Cloudflare Tunnel connector failed: $reason")
+                    }
                 }
 
             } catch (e: Exception) {
