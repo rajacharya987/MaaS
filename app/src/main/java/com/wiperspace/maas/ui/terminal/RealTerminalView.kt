@@ -12,6 +12,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,6 +59,9 @@ fun RealTerminalView(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentCtrlActive by rememberUpdatedState(ctrlActive)
+    val currentAltActive by rememberUpdatedState(altActive)
+    val currentOnConsumeModifier by rememberUpdatedState(onConsumeModifier)
 
     var terminalSession by remember { mutableStateOf<TerminalSession?>(existingSession) }
     var lastAppliedTextSizeSp by remember { mutableStateOf(-1) }
@@ -73,7 +77,7 @@ fun RealTerminalView(
                     // Resume terminal
                 }
                 Lifecycle.Event.ON_DESTROY -> {
-                    terminalSession?.finishIfRunning()
+                    // Keep TerminalSession PTY alive in MaaSRuntimeHolder across Activity close/recreate.
                 }
                 else -> {}
             }
@@ -199,15 +203,18 @@ fun RealTerminalView(
                         event: android.view.KeyEvent,
                         session: TerminalSession
                     ): Boolean {
-                        val isCtrl = ctrlActive || event.isCtrlPressed
+                        val isCtrl = currentCtrlActive || event.isCtrlPressed
                         if (isCtrl && (keyCode == android.view.KeyEvent.KEYCODE_C || event.unicodeChar == 'c'.code || event.unicodeChar == 'C'.code)) {
-                            return sendCtrlSignal(session, "\u0003", onConsumeModifier)
+                            return sendCtrlSignal(session, "\u0003", currentOnConsumeModifier)
                         }
                         if (isCtrl && (keyCode == android.view.KeyEvent.KEYCODE_D || event.unicodeChar == 'd'.code || event.unicodeChar == 'D'.code)) {
-                            return sendCtrlSignal(session, "\u0004", onConsumeModifier)
+                            return sendCtrlSignal(session, "\u0004", currentOnConsumeModifier)
                         }
                         if (isCtrl && (keyCode == android.view.KeyEvent.KEYCODE_Z || event.unicodeChar == 'z'.code || event.unicodeChar == 'Z'.code)) {
-                            return sendCtrlSignal(session, "\u001a", onConsumeModifier)
+                            return sendCtrlSignal(session, "\u001a", currentOnConsumeModifier)
+                        }
+                        if (isCtrl && (keyCode == android.view.KeyEvent.KEYCODE_V || event.unicodeChar == 'v'.code || event.unicodeChar == 'V'.code)) {
+                            return pasteFromClipboard(ctx, view, session, currentOnConsumeModifier)
                         }
                         return false
                     }
@@ -219,9 +226,9 @@ fun RealTerminalView(
 
                     override fun readShiftKey(): Boolean = false
 
-                    override fun readControlKey(): Boolean = ctrlActive
+                    override fun readControlKey(): Boolean = currentCtrlActive
 
-                    override fun readAltKey(): Boolean = altActive
+                    override fun readAltKey(): Boolean = currentAltActive
 
                     override fun readFnKey(): Boolean = false
 
@@ -230,18 +237,21 @@ fun RealTerminalView(
                         controlDown: Boolean,
                         session: TerminalSession
                     ): Boolean {
-                        val isCtrl = controlDown || ctrlActive
+                        val isCtrl = controlDown || currentCtrlActive
                         if (isCtrl && (codePoint == 'c'.code || codePoint == 'C'.code || codePoint == 3)) {
-                            return sendCtrlSignal(session, "\u0003", onConsumeModifier)
+                            return sendCtrlSignal(session, "\u0003", currentOnConsumeModifier)
                         }
                         if (isCtrl && (codePoint == 'd'.code || codePoint == 'D'.code || codePoint == 4)) {
-                            return sendCtrlSignal(session, "\u0004", onConsumeModifier)
+                            return sendCtrlSignal(session, "\u0004", currentOnConsumeModifier)
                         }
                         if (isCtrl && (codePoint == 'z'.code || codePoint == 'Z'.code || codePoint == 26)) {
-                            return sendCtrlSignal(session, "\u001a", onConsumeModifier)
+                            return sendCtrlSignal(session, "\u001a", currentOnConsumeModifier)
                         }
-                        if (ctrlActive || altActive) {
-                            onConsumeModifier?.invoke()
+                        if (isCtrl && (codePoint == 'v'.code || codePoint == 'V'.code || codePoint == 22)) {
+                            return pasteFromClipboard(ctx, view, session, currentOnConsumeModifier)
+                        }
+                        if (currentCtrlActive || currentAltActive) {
+                            currentOnConsumeModifier?.invoke()
                         }
                         return false
                     }
@@ -433,6 +443,30 @@ private fun sendCtrlSignal(
     onConsumeModifier: (() -> Unit)?
 ): Boolean {
     session.write(sequence)
+    onConsumeModifier?.invoke()
+    return true
+}
+
+private fun pasteFromClipboard(
+    ctx: Context,
+    view: TerminalView,
+    session: TerminalSession,
+    onConsumeModifier: (() -> Unit)?
+): Boolean {
+    val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+    val clipText = clipboard?.primaryClip
+        ?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)
+        ?.coerceToText(ctx)
+        ?.toString()
+    if (!clipText.isNullOrEmpty()) {
+        val emulator = view.mEmulator
+        if (emulator != null) {
+            emulator.paste(clipText)
+        } else {
+            session.write(clipText)
+        }
+    }
     onConsumeModifier?.invoke()
     return true
 }

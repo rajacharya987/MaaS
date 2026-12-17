@@ -16,6 +16,7 @@ import com.wiperspace.maas.engine.DirectTermuxSDK
 import com.wiperspace.maas.engine.EC2EnvironmentStatus
 import com.wiperspace.maas.engine.EmbeddedWebServer
 import com.wiperspace.maas.engine.LocalDatabaseManager
+import com.wiperspace.maas.engine.MaaSRuntimeHolder
 import com.wiperspace.maas.engine.MaaSServiceManager
 import com.wiperspace.maas.engine.MaaSStorageManager
 import com.wiperspace.maas.engine.QueryResult
@@ -53,29 +54,23 @@ import java.io.FileOutputStream
 
 class MaaSViewModel(application: Application) : AndroidViewModel(application) {
 
-    val storageManager = MaaSStorageManager(application)
-    val tunnelManager = CloudflareTunnelManager(application)
-    val metricsCollector = SystemMetricsCollector(application)
-    val dbManager = LocalDatabaseManager(application, storageManager)
+    private val runtime = MaaSRuntimeHolder.getInstance(application)
+
+    val storageManager = runtime.storageManager
+    val tunnelManager = runtime.tunnelManager
+    val metricsCollector = runtime.metricsCollector
+    val dbManager = runtime.dbManager
 
     val cfConfig: StateFlow<CloudflareConfig> = tunnelManager.config
     val tunnelInfo: StateFlow<TunnelInfo> = tunnelManager.tunnelState
     val managedDnsRecords: StateFlow<List<CloudflareDnsRecord>> = tunnelManager.managedDnsRecords
 
-    private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
-    val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+    val logs: StateFlow<List<LogEntry>> = runtime.logs
 
-    val directTermuxSDK = DirectTermuxSDK(
-        context = application,
-        logCallback = { addLog(it) }
-    )
+    val directTermuxSDK = runtime.directTermuxSDK
     val sdkState: StateFlow<TermuxSDKState> = directTermuxSDK.sdkState
 
-    val ubuntuManager = UbuntuContainerManager(
-        context = application,
-        directTermuxSDK = directTermuxSDK,
-        logCallback = { addLog(it) }
-    )
+    val ubuntuManager = runtime.ubuntuManager
     val ubuntuState: StateFlow<UbuntuState> = ubuntuManager.ubuntuState
 
     val termuxBridge = TermuxBridge
@@ -98,17 +93,18 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     )
     val terminalLines: StateFlow<List<String>> = _terminalLines.asStateFlow()
 
-    var terminalTabs by mutableStateOf(
-        listOf(
-            TerminalTab(
-                id = "tab_ubuntu_1",
-                title = "Ubuntu #1"
-            )
-        )
-    )
-    var activeTerminalTabId by mutableStateOf("tab_ubuntu_1")
-    var terminalFontSize by mutableIntStateOf(13)
-    var selectedTerminalTheme by mutableStateOf(TerminalTheme.CYBER_DARK)
+    var terminalTabs: List<TerminalTab>
+        get() = runtime.terminalTabs
+        set(value) { runtime.terminalTabs = value }
+    var activeTerminalTabId: String
+        get() = runtime.activeTerminalTabId
+        set(value) { runtime.activeTerminalTabId = value }
+    var terminalFontSize: Int
+        get() = runtime.terminalFontSize
+        set(value) { runtime.terminalFontSize = value }
+    var selectedTerminalTheme: TerminalTheme
+        get() = runtime.selectedTerminalTheme
+        set(value) { runtime.selectedTerminalTheme = value }
 
     fun addTerminalTab(): String {
         val newTabId = "tab_ubuntu_${System.currentTimeMillis()}"
@@ -144,10 +140,10 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     private val _isTerminalExecuting = MutableStateFlow(false)
     val isTerminalExecuting: StateFlow<Boolean> = _isTerminalExecuting.asStateFlow()
 
-    private val _metrics = MutableStateFlow(SystemMetrics())
+    private val _metrics = runtime.metrics
     val metrics: StateFlow<SystemMetrics> = _metrics.asStateFlow()
 
-    private val _isDaemonRunning = MutableStateFlow(true)
+    private val _isDaemonRunning = runtime.isDaemonRunning
     val isDaemonRunning: StateFlow<Boolean> = _isDaemonRunning.asStateFlow()
 
     private val _lastSqlResult = MutableStateFlow<QueryResult?>(null)
@@ -159,44 +155,53 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     private val _storageItems = MutableStateFlow<List<StorageItem>>(emptyList())
     val storageItems: StateFlow<List<StorageItem>> = _storageItems.asStateFlow()
 
-    val serviceManager: MaaSServiceManager = MaaSServiceManager(
-        context = application,
-        storageManager = storageManager,
-        tunnelManager = tunnelManager,
-        logCallback = { addLog(it) }
-    )
+    val serviceManager: MaaSServiceManager = runtime.serviceManager
     val services: StateFlow<List<ServiceItem>> = serviceManager.services
 
-    val embeddedWebServer = EmbeddedWebServer(
-        port = 8080,
-        serviceManager = serviceManager,
-        metricsCollector = metricsCollector,
-        dbManager = dbManager,
-        storageManager = storageManager,
-        logCallback = { addLog(it) }
-    )
+    val embeddedWebServer = runtime.embeddedWebServer
 
-    private val _containerProcesses = MutableStateFlow<List<ContainerProcess>>(emptyList())
+    private val _containerProcesses = runtime.containerProcesses
     val containerProcesses: StateFlow<List<ContainerProcess>> = _containerProcesses.asStateFlow()
 
     init {
-        addLog(LogEntry(level = LogLevel.SYSTEM, message = "MaaS Cloud Control Plane initializing..."))
         serviceManager.onLaunchWorkload = { service -> launchWorkloadProcess(service) }
         serviceManager.onStopWorkload = { service -> stopWorkloadProcess(service) }
 
-        cleanDumpFiles()
-        startMetricsLoop()
         startProcessMonitoringLoop()
 
-        viewModelScope.launch(Dispatchers.IO) {
-            embeddedWebServer.start()
-            refreshRedis()
-            refreshStorage()
-        }
+        if (!runtime.isInitializedOnce) {
+            runtime.isInitializedOnce = true
+            cleanDumpFiles()
 
-        viewModelScope.launch {
-            delay(350)
-            startDaemon()
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshRedis()
+                refreshStorage()
+            }
+
+            viewModelScope.launch {
+                delay(350)
+                startDaemon()
+            }
+
+            viewModelScope.launch(Dispatchers.IO) {
+                delay(2500)
+                try {
+                    val hasMariaDbScript = File(ubuntuManager.ubuntuDir, "root/start_mariadb.sh").exists()
+                    if (hasMariaDbScript && !serviceManager.isPortListening(3306)) {
+                        addLog(LogEntry(level = LogLevel.INFO, message = "Autostarting MariaDB 10.11 SQL engine..."))
+                        serviceManager.startService("srv_mariadb_sql")
+                    }
+                    serviceManager.syncRunningServices()
+                    refreshContainerProcessesSync()
+                } catch (_: Exception) {}
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshRedis()
+                refreshStorage()
+                serviceManager.syncRunningServices()
+                refreshContainerProcessesSync()
+            }
         }
 
         viewModelScope.launch {
@@ -217,40 +222,6 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-        }
-
-        viewModelScope.launch {
-            tunnelManager.tunnelState.collect { info ->
-                val isConn = info.status == TunnelStatus.CONNECTED && !info.publicUrl.isNullOrBlank()
-                _metrics.value = _metrics.value.copy(
-                    tunnelConnected = isConn,
-                    tunnelPublicUrl = if (isConn) info.publicUrl else null
-                )
-
-                val port = if (info.targetPort > 0) {
-                    info.targetPort
-                } else {
-                    services.value.firstOrNull { it.status == ServiceStatus.ONLINE }?.port ?: 3000
-                }
-                if (isConn) {
-                    serviceManager.updateTunnelUrlForPort(port, info.publicUrl)
-                } else if (info.status == TunnelStatus.DISCONNECTED || info.status == TunnelStatus.ERROR) {
-                    serviceManager.clearAllTunnelUrls()
-                }
-            }
-        }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            delay(2500)
-            try {
-                val hasMariaDbScript = File(ubuntuManager.ubuntuDir, "root/start_mariadb.sh").exists()
-                if (hasMariaDbScript && !serviceManager.isPortListening(3306)) {
-                    addLog(LogEntry(level = LogLevel.INFO, message = "Autostarting MariaDB 10.11 SQL engine..."))
-                    serviceManager.startService("srv_mariadb_sql")
-                }
-                serviceManager.syncRunningServices()
-                refreshContainerProcessesSync()
-            } catch (_: Exception) {}
         }
     }
 
@@ -467,11 +438,7 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
 
     @Synchronized
     private fun addLog(entry: LogEntry) {
-        android.util.Log.d("MaaS", "[${entry.level}] ${entry.message}")
-        val current = _logs.value.toMutableList()
-        if (current.size > 200) current.removeAt(0)
-        current.add(entry)
-        _logs.value = current
+        runtime.addLog(entry)
     }
 
     fun startDaemon() {
@@ -1196,8 +1163,8 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
         }
         sb.append("\n")
 
-        sb.append("[TELEMETRY LOGS (${_logs.value.size} entries)]\n")
-        _logs.value.forEach { log ->
+        sb.append("[TELEMETRY LOGS (${logs.value.size} entries)]\n")
+        logs.value.forEach { log ->
             sb.append("[${sdf.format(java.util.Date(log.timestamp))}] [${log.level.name}] ${if (log.serviceName != null) "[${log.serviceName}] " else ""}${log.message}\n")
         }
         sb.append("====================================================\n")
@@ -1247,7 +1214,6 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        directTermuxSDK.killAllProcesses()
-        embeddedWebServer.stop()
+        // Services, tunnels, embedded web server, and terminal sessions remain active in MaaSRuntimeHolder.
     }
 }

@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.wiperspace.maas.MainActivity
+import com.wiperspace.maas.engine.MaaSRuntimeHolder
 
 
 class MaaSDaemonService : Service() {
@@ -26,6 +27,7 @@ class MaaSDaemonService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        MaaSRuntimeHolder.getInstance(applicationContext)
         acquireWakeLock()
         createNotificationChannel()
         val notification = buildNotification("MaaS Cloud Daemon Initialized", "Phone is operating as personal cloud server")
@@ -48,6 +50,11 @@ class MaaSDaemonService : Service() {
 
     override fun onBind(intent: Intent?): IBinder {
         return binder
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep foreground daemon, hosted workloads, tunnels, and terminal sessions alive when UI task is swiped away.
+        super.onTaskRemoved(rootIntent)
     }
 
     fun updateStatusNotification(activeServiceCount: Int, cpuLoad: Int, tunnelActive: Boolean) {

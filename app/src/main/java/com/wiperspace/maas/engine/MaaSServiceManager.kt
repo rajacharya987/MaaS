@@ -2,6 +2,7 @@ package com.wiperspace.maas.engine
 
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.wiperspace.maas.model.HttpRouteMock
 import com.wiperspace.maas.model.LogEntry
 import com.wiperspace.maas.model.LogLevel
@@ -17,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -35,6 +38,7 @@ class MaaSServiceManager (
     private val logCallback: (LogEntry) -> Unit
 ) {
     private val scope = CoroutineScope(Dispatchers.IO)
+    private val prefs: SharedPreferences = context.getSharedPreferences("maas_services_prefs", Context.MODE_PRIVATE)
     private val _services= MutableStateFlow<List<ServiceItem>>(emptyList())
     val services: StateFlow<List<ServiceItem>> = _services.asStateFlow()
 
@@ -46,7 +50,13 @@ class MaaSServiceManager (
     var onStopWorkload: ((ServiceItem) -> Unit)? = null
 
     init {
-        seedInitialService()
+        val loaded = loadSavedServices()
+        if (loaded != null) {
+            _services.value = loaded
+        } else {
+            seedInitialService()
+            persistServices()
+        }
     }
     fun  isPortListening(port: Int): Boolean{
         return try {
@@ -72,6 +82,95 @@ class MaaSServiceManager (
         }
         if (updated != _services.value) {
             _services.value = updated
+            persistServices()
+        }
+    }
+
+    private fun persistServices() {
+        try {
+            val arr = JSONArray()
+            _services.value.forEach { s ->
+                val routesArr = JSONArray().apply {
+                    s.customRoutes.forEach { r ->
+                        put(JSONObject().apply {
+                            put("path", r.path)
+                            put("method", r.method)
+                            put("statusCode", r.statusCode)
+                            put("responseBody", r.responseBody)
+                            put("contentType", r.contentType)
+                        })
+                    }
+                }
+                arr.put(JSONObject().apply {
+                    put("id", s.id)
+                    put("name", s.name)
+                    put("description", s.description)
+                    put("type", s.type.name)
+                    put("status", s.status.name)
+                    put("port", s.port)
+                    put("domain", s.domain ?: JSONObject.NULL)
+                    put("isPublicTunnel", s.isPublicTunnel)
+                    put("tunnelUrl", s.tunnelUrl ?: JSONObject.NULL)
+                    put("directoryPath", s.directoryPath)
+                    put("autoRestart", s.autoRestart)
+                    put("createdAt", s.createdAt)
+                    put("customRoutes", routesArr)
+                })
+            }
+            prefs.edit().putString("saved_services_json", arr.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun loadSavedServices(): List<ServiceItem>? {
+        val raw = prefs.getString("saved_services_json", null) ?: return null
+        return try {
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return null
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val port = obj.optInt("port", 0)
+                val name = obj.optString("name", "").trim()
+                if (port <= 0 || name.isBlank() || port == 41860 || name.contains("aapanel", ignoreCase = true)) {
+                    return@mapNotNull null
+                }
+                val type = try { ServiceType.valueOf(obj.optString("type", ServiceType.CUSTOM.name)) } catch (_: Exception) { ServiceType.CUSTOM }
+                val savedStatus = try { ServiceStatus.valueOf(obj.optString("status", ServiceStatus.STOPPED.name)) } catch (_: Exception) { ServiceStatus.STOPPED }
+                val effectiveStatus = if (savedStatus == ServiceStatus.ONLINE && isPortListening(port)) {
+                    ServiceStatus.ONLINE
+                } else {
+                    ServiceStatus.STOPPED
+                }
+                val routes = obj.optJSONArray("customRoutes")?.let { rArr ->
+                    (0 until rArr.length()).mapNotNull { j ->
+                        val ro = rArr.optJSONObject(j) ?: return@mapNotNull null
+                        HttpRouteMock(
+                            path = ro.optString("path", "/"),
+                            method = ro.optString("method", "GET"),
+                            statusCode = ro.optInt("statusCode", 200),
+                            responseBody = ro.optString("responseBody", "{\"status\":\"ok\"}"),
+                            contentType = ro.optString("contentType", "application/json")
+                        )
+                    }
+                } ?: emptyList()
+
+                ServiceItem(
+                    id = obj.optString("id", "srv_$port"),
+                    name = name,
+                    description = obj.optString("description", ""),
+                    type = type,
+                    status = effectiveStatus,
+                    port = port,
+                    domain = obj.optString("domain", "").takeIf { it.isNotBlank() && it != "null" },
+                    isPublicTunnel = obj.optBoolean("isPublicTunnel", false),
+                    tunnelUrl = obj.optString("tunnelUrl", "").takeIf { it.isNotBlank() && it != "null" },
+                    directoryPath = obj.optString("directoryPath", ""),
+                    autoRestart = obj.optBoolean("autoRestart", true),
+                    createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                    customRoutes = routes
+                )
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -266,6 +365,7 @@ class MaaSServiceManager (
     fun deleteService(id: String) {
         stopService(id)
         _services.value = _services.value.filter { it.id != id }
+        persistServices()
         logCallback(LogEntry(serviceId = id, level = LogLevel.SYSTEM, message = "Service $id deleted"))
     }
 
@@ -289,6 +389,7 @@ class MaaSServiceManager (
             }
         }
 
+        persistServices()
         logCallback(LogEntry(serviceId = id, serviceName = newName, level = LogLevel.INFO, message = "Service $id modified: $newName (port : $newPort)"))
     }
 
@@ -361,6 +462,7 @@ class MaaSServiceManager (
         )
 
         _services.value = _services.value + item
+        persistServices()
         logCallback(LogEntry(serviceId = id, serviceName = name, level = LogLevel.SUCCESS, message = "Provisioned new workload '$name' on port $port"))
         startService(id)
         return item
@@ -453,6 +555,7 @@ class MaaSServiceManager (
                 )
             } else it
         }
+        persistServices()
     }
 
     fun updateTunnelUrlForPort(port: Int, tunnelUrl: String?) {
@@ -464,12 +567,14 @@ class MaaSServiceManager (
                 it.copy(tunnelUrl = null, isPublicTunnel = false)
             } else it
         }
+        persistServices()
     }
 
     fun clearAllTunnelUrls() {
         _services.value = _services.value.map {
             it.copy(tunnelUrl = null, isPublicTunnel = false)
         }
+        persistServices()
     }
 
     fun updateCustomDomainForPort(port: Int, customDomain: String) {
@@ -478,6 +583,7 @@ class MaaSServiceManager (
                 it.copy(domain = customDomain)
             } else it
         }
+        persistServices()
     }
 
     private fun incrementRequestMetric(id: String) {
@@ -525,6 +631,7 @@ class MaaSServiceManager (
         } else {
             _services.value = _services.value.map { if (it.port == port) service else it }
         }
+        persistServices()
         logCallback(LogEntry(
             serviceId = service.id,
             serviceName = service.name,
