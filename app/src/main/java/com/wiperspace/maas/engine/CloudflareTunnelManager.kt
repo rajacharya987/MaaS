@@ -1119,12 +1119,11 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         }
     }
 
-    private fun terminateCloudflaredProcesses(directTermuxSDK: DirectTermuxSDK? = null) {
+    private fun terminateCloudflaredProcesses() {
         val killCmd = "pkill -x cloudflared 2>/dev/null; pkill -x cloudflared-real 2>/dev/null; pkill -f '/usr/local/bin/cloudflared' 2>/dev/null; true"
         try {
             ProcessBuilder("sh", "-c", killCmd).start().waitFor()
         } catch (_: Exception) {}
-        directTermuxSDK?.execute(killCmd)
     }
 
     private fun startTunnelInternal(
@@ -1166,7 +1165,7 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
         activeTunnelJob = scope.launch(Dispatchers.IO) {
             try {
-                terminateCloudflaredProcesses(directTermuxSDK)
+                terminateCloudflaredProcesses()
                 if (!isActive || tunnelSessionId.get() != mySessionId) return@launch
 
                 // Step 1: Ensure cloudflared binary is installed and matches host architecture
@@ -1615,7 +1614,7 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         } catch (_: Exception) {}
         if (tunnelRunning) {
             scope.launch(Dispatchers.IO) {
-                terminateCloudflaredProcesses(directTermuxSDK)
+                terminateCloudflaredProcesses()
             }
         }
         tunnelRunning = false
