@@ -1,8 +1,6 @@
 package com.wiperspace.maas.engine
 
-import android.R
 import android.content.Context
-import android.view.inputmethod.InsertGesture
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -11,6 +9,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
 data class StorageItem(
     val name: String,
     val path: String,
@@ -18,7 +17,14 @@ data class StorageItem(
     val isDirectory: Boolean,
     val lastModified: Long,
     val childCount: Int = 0
-)
+) {
+    val formattedSize: String
+        get() = when {
+            sizeBytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", sizeBytes / (1024f * 1024f))
+            sizeBytes >= 1024 -> String.format(Locale.US, "%.1f KB", sizeBytes / 1024f)
+            else -> "$sizeBytes B"
+        }
+}
 class MaaSStorageManager(private val context: Context) {
     val rootDir: File = File(context.filesDir,"maas_root").apply { if(!exists())
     mkdirs() }
