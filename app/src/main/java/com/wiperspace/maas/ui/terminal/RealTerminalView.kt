@@ -28,6 +28,9 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -38,6 +41,7 @@ import java.io.File
 @Composable
 fun RealTerminalView(
     modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
     existingSession: TerminalSession? = null,
     shellPath: String = "/system/bin/sh",
     shellArgs: Array<String>? = null,
@@ -56,6 +60,8 @@ fun RealTerminalView(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var terminalSession by remember { mutableStateOf<TerminalSession?>(existingSession) }
+    var lastAppliedTextSizeSp by remember { mutableStateOf(-1) }
+    var lastAppliedTheme by remember { mutableStateOf<TerminalTheme?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -88,16 +94,21 @@ fun RealTerminalView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 val view = TerminalView(ctx, null)
+                var lastTranscriptScanMs = 0L
 
                 val terminalClient = object : TerminalSessionClient {
                     override fun onTextChanged(changedSession: TerminalSession) {
                         view.onScreenUpdated()
-                        try {
-                            val transcript = changedSession.emulator?.screen?.transcriptText
-                            if (!transcript.isNullOrBlank()) {
-                                detectPortFromTranscript(transcript, onPortDetected)
-                            }
-                        } catch (_: Exception) {}
+                        val now = System.currentTimeMillis()
+                        if (onPortDetected != null && now - lastTranscriptScanMs > 1500L) {
+                            lastTranscriptScanMs = now
+                            try {
+                                val transcript = changedSession.emulator?.screen?.transcriptText
+                                if (!transcript.isNullOrBlank()) {
+                                    detectPortFromTranscript(transcript, onPortDetected)
+                                }
+                            } catch (_: Exception) {}
+                        }
                     }
 
                     override fun onTitleChanged(changedSession: TerminalSession) {
@@ -278,27 +289,29 @@ fun RealTerminalView(
                 val binDir = "$prefix/bin"
                 val libDir = "$prefix/lib"
 
-                val etcDir = File(context.filesDir, "usr/etc").apply { mkdirs() }
-                val resolvConf = File(etcDir, "resolv.conf")
-                if (!resolvConf.exists() || resolvConf.length() == 0L) {
-                    try { resolvConf.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n") } catch (_: Exception) {}
-                }
+                // Run heavy filesystem / proxy startup off the main UI thread
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val etcDir = File(context.filesDir, "usr/etc").apply { mkdirs() }
+                        val resolvConf = File(etcDir, "resolv.conf")
+                        if (!resolvConf.exists() || resolvConf.length() == 0L) {
+                            resolvConf.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+                        }
 
-                // Ensure all apt methods are executable
-                try {
-                    val aptLib = File(context.filesDir, "usr/lib/apt")
-                    if (aptLib.exists()) {
-                        aptLib.walkTopDown().forEach { f ->
-                            if (f.isFile) {
-                                f.setReadable(true, false)
-                                f.setExecutable(true, false)
-                                try { android.system.Os.chmod(f.absolutePath, 493) } catch (_: Exception) {}
+                        val aptLib = File(context.filesDir, "usr/lib/apt")
+                        if (aptLib.exists()) {
+                            aptLib.walkTopDown().forEach { f ->
+                                if (f.isFile && !f.canExecute()) {
+                                    f.setReadable(true, false)
+                                    f.setExecutable(true, false)
+                                    try { android.system.Os.chmod(f.absolutePath, 493) } catch (_: Exception) {}
+                                }
                             }
                         }
-                    }
-                } catch (_: Exception) {}
-
-                com.wiperspace.maas.engine.LocalConnectProxy.start()
+                    } catch (_: Exception) {}
+                    com.wiperspace.maas.engine.LocalConnectProxy.start()
+                }
+                val resolvConf = File(context.filesDir, "usr/etc/resolv.conf")
 
                 val shellEnv = if (environmentVars.isEmpty()) {
                     if (shellArgs != null) {
@@ -376,6 +389,10 @@ fun RealTerminalView(
                 view
             },
             update = { view ->
+                val targetVisibility = if (isVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                if (view.visibility != targetVisibility) {
+                    view.visibility = targetVisibility
+                }
                 if (existingSession != null && existingSession.isRunning && view.currentSession != existingSession) {
                     (view.tag as? TerminalSessionClient)?.let { existingSession.updateTerminalSessionClient(it) }
                     view.attachSession(existingSession)
@@ -387,14 +404,24 @@ fun RealTerminalView(
                         view.post { view.invalidate() }
                     } catch (_: Exception) {}
                 }
-                val density = view.context.resources.displayMetrics.scaledDensity
-                val pxSize = (textSizeSp * density).toInt().coerceIn(16, 120)
-                view.setTextSize(pxSize)
-                theme.applyTheme()
-                try {
-                    view.mEmulator?.mColors?.reset()
-                    view.onScreenUpdated()
-                } catch (_: Exception) {}
+                val sizeChanged = lastAppliedTextSizeSp != textSizeSp
+                val themeChanged = lastAppliedTheme != theme
+                if (sizeChanged) {
+                    val density = view.context.resources.displayMetrics.scaledDensity
+                    val pxSize = (textSizeSp * density).toInt().coerceIn(16, 120)
+                    view.setTextSize(pxSize)
+                    lastAppliedTextSizeSp = textSizeSp
+                }
+                if (themeChanged) {
+                    theme.applyTheme()
+                    lastAppliedTheme = theme
+                }
+                if (sizeChanged || themeChanged) {
+                    try {
+                        view.mEmulator?.mColors?.reset()
+                        view.onScreenUpdated()
+                    } catch (_: Exception) {}
+                }
             }
         )
     }

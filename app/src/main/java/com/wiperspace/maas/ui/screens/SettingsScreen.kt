@@ -428,7 +428,7 @@ private fun TermuxSubsystemSection(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "CellixCloud embeds the open-source Termux POSIX Linux engine directly into the application. Native binary execution, POSIX environment variables, and process lifecycle management run self-contained.",
+                text = "MaaS embeds the open-source Termux POSIX Linux engine directly into the application. Native binary execution, POSIX environment variables, and process lifecycle management run self-contained.",
                 color = MaaSTextMuted,
                 fontSize = 11.sp,
                 lineHeight = 16.sp
@@ -735,7 +735,7 @@ private fun CloudflareTunnelSection(
         com.wiperspace.maas.engine.CloudflareZone(
             id = "",
             name = customApexManual.trim().ifBlank {
-                if (cfCustomDomain.isNotBlank()) cfCustomDomain.substringAfter(".", cfCustomDomain) else "wiperspace.com"
+                if (cfCustomDomain.isNotBlank()) cfCustomDomain.substringAfter(".", cfCustomDomain) else "example.com"
             },
             status = "active"
         )
@@ -1125,7 +1125,7 @@ private fun CloudflareTunnelSection(
                     OutlinedTextField(
                         value = customApexManual,
                         onValueChange = { customApexManual = it },
-                        placeholder = { Text("e.g. wiperspace.com", color = MaaSTextDim, fontSize = 11.sp) },
+                        placeholder = { Text("e.g. example.com", color = MaaSTextDim, fontSize = 11.sp) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(6.dp),
                         singleLine = true,
@@ -1566,8 +1566,12 @@ private fun CloudflareTunnelSection(
                         }
                         Button(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(tunnelInfo.publicUrl))
-                                context.startActivity(intent)
+                                if (tunnelInfo.status == TunnelStatus.CONNECTING) {
+                                    Toast.makeText(context, "Waiting for Cloudflare DNS to propagate — do not restart tunnel", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(tunnelInfo.publicUrl))
+                                    context.startActivity(intent)
+                                }
                             },
                             shape = RoundedCornerShape(4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F1F1F), contentColor = MaaSWhite),
@@ -1723,7 +1727,7 @@ private fun TelemetryDiagnosticsSection(
                     onClick = {
                         val (file, reportText) = viewModel.exportLogs(context)
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("CellixCloud Logs", reportText))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("MaaS Logs", reportText))
                         val targetPath = file?.name ?: "storage"
                         Toast.makeText(context, "Logs saved to Downloads ($targetPath) & copied to clipboard!", Toast.LENGTH_LONG).show()
                     },
@@ -1743,10 +1747,10 @@ private fun TelemetryDiagnosticsSection(
                         val sendIntent = Intent().apply {
                             action = Intent.ACTION_SEND
                             putExtra(Intent.EXTRA_TEXT, reportText)
-                            putExtra(Intent.EXTRA_SUBJECT, "CellixCloud Node Diagnostics")
+                            putExtra(Intent.EXTRA_SUBJECT, "MaaS Node Diagnostics")
                             type = "text/plain"
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "Export CellixCloud Logs"))
+                        context.startActivity(Intent.createChooser(sendIntent, "Export MaaS Logs"))
                     },
                     modifier = Modifier.weight(1f).height(38.dp),
                     shape = RoundedCornerShape(6.dp),

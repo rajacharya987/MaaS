@@ -249,6 +249,8 @@ fun ServiceCard(
         "quick" -> {
             if (isQuickActive) {
                 tunnelUrl!!.removePrefix("https://").removePrefix("http://")
+            } else if (isTunnelConnecting && !tunnelUrl.isNullOrBlank()) {
+                "${tunnelUrl.removePrefix("https://").removePrefix("http://")} (DNS pending)"
             } else if (isTunnelConnecting || userChosenMode == "quick") {
                 "Allocating Cloudflare edge route..."
             } else {
@@ -265,6 +267,18 @@ fun ServiceCard(
             }
         }
         else -> "localhost:${service.port}"
+    }
+
+    val openServiceTarget: () -> Unit = {
+        if (activeTab == "quick" && isTunnelConnecting && !isQuickActive) {
+            Toast.makeText(
+                context,
+                "Waiting for Cloudflare DNS to propagate — do not restart tunnel",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            openUrlOrCopyFallback(context, effectiveUrl, "Copied URL: $effectiveUrl")
+        }
     }
 
     Box(
@@ -373,7 +387,7 @@ fun ServiceCard(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Connecting Edge...",
+                                    text = if (!tunnelUrl.isNullOrBlank()) "Waiting for DNS..." else "Connecting Edge...",
                                     color = Color(0xFFF59E0B),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -540,9 +554,7 @@ fun ServiceCard(
                             tint = MaaSTextDim,
                             modifier = Modifier
                                 .size(15.dp)
-                                .clickable {
-                                    openUrlOrCopyFallback(context, effectiveUrl, "Copied URL: $effectiveUrl")
-                                }
+                                .clickable { openServiceTarget() }
                         )
                     }
                 }
@@ -581,9 +593,7 @@ fun ServiceCard(
                         ServiceSquareActionButton(
                             icon = Icons.Default.OpenInNew,
                             contentDescription = "Open in Browser",
-                            onClick = {
-                                openUrlOrCopyFallback(context, effectiveUrl, "Copied $effectiveUrl")
-                            }
+                            onClick = openServiceTarget
                         )
                     }
 

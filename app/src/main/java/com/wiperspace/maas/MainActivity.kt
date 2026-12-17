@@ -1,7 +1,6 @@
 package com.wiperspace.maas
 
 import android.Manifest
-import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -16,32 +15,34 @@ import com.wiperspace.maas.ui.theme.MaaSMobileTheme
 import com.wiperspace.maas.viewmodel.MaaSViewModel
 
 class MainActivity : ComponentActivity() {
-    private val requestNotificationPemissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {_ ->}
-}
 
-override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
-    checkAndRequestPermissions()
+    private val requestNotificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+            // Notification permission granted/denied handled gracefully
+        }
 
-    setContent{
-        MaaSMobileTheme {
-            val viewModel: MaaSViewModel = viewModel()
-            MaaSApp(viewModel = viewModel)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        checkAndRequestPermissions()
+
+        setContent {
+            MaaSMobileTheme {
+                val viewModel: MaaSViewModel = viewModel()
+                MaaSApp(viewModel = viewModel)
+            }
         }
     }
-}
 
-private fun checkAndRequestPermissions() {
-    if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        if (ContextCompat.checkSelfPermission(
-            this,
-                Manifest.permission.POST_NOTIFICATIONS
-        ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    private fun checkAndRequestPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
-}
 }

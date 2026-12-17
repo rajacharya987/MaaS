@@ -70,7 +70,9 @@ class MaaSServiceManager (
                 item
             }
         }
-        _services.value = updated
+        if (updated != _services.value) {
+            _services.value = updated
+        }
     }
 
     private fun seedInitialService() {
@@ -98,7 +100,7 @@ class MaaSServiceManager (
                 isPublicTunnel = false,
                 customRoutes = listOf(
                     HttpRouteMock("/api/v1/health", "GET", 200, "{\"status\":\"healthy\",\"uptime\":\"99.9%\"}"),
-                    HttpRouteMock("/api/v1/data", "GET", 200, "{\"node\":\"Cellix-Node-01\", \"workload\":\"active\"}")
+                    HttpRouteMock("/api/v1/data", "GET", 200, "{\"node\":\"MaaS-Node-01\", \"workload\":\"active\"}")
                 ),
 
                 metrics = ServiceMetrics(requestsCount = 48, uptimeSeconds = 300, memoryUsageMb = 18.5f)
@@ -156,9 +158,9 @@ class MaaSServiceManager (
         if (current.isPublicTunnel) {
             val cfg = tunnelManager.config.value
             tunnelUrl = if (cfg.mode == com.wiperspace.maas.engine.TunnelMode.CUSTOM_DOMAIN && (cfg.customDomain.isNotBlank() || cfg.tunnelToken.isNotBlank())) {
-                tunnelManager.startCustomTunnel(current.port, current.name)
+                tunnelManager.startCustomTunnel(current.port, current.name, logCallback = logCallback)
             } else {
-                tunnelManager.startQuickTunnel(current.port, current.name)
+                tunnelManager.startQuickTunnel(current.port, current.name, logCallback = logCallback)
             }
             logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.SUCCESS, message = "Cloudflare tunnel initiated -> $tunnelUrl"))
         }

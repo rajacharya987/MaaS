@@ -6,30 +6,43 @@ import com.wiperspace.maas.model.LogEntry
 import com.wiperspace.maas.model.LogLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.URI
 import java.net.URL
 import java.util.UUID
 import android.os.Build
 import android.system.Os
 import android.util.Base64
+import java.security.KeyStore
 import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 enum class TunnelStatus {
     DISCONNECTED,
@@ -116,6 +129,9 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
     private var tunnelRunning = false
     private var activeProcess: Process? = null
+    private var activeTunnelJob: Job? = null
+    private var dnsWaitJob: Job? = null
+    private val tunnelSessionId = AtomicLong(0L)
 
     init {
         _managedDnsRecords.value = loadSavedDnsRecords()
@@ -209,12 +225,23 @@ class CloudflareTunnelManager(private val context: Context? = null) {
             } else null
         } catch (_: Exception) { null }
 
+        val rawCustomDomain = prefs.getString("cf_custom_domain", "") ?: ""
+        val sanitizedCustomDomain = if (
+            rawCustomDomain.equals("maas.wiperspace.com", ignoreCase = true) ||
+            rawCustomDomain.equals("wiperspace.com", ignoreCase = true)
+        ) {
+            prefs.edit().putString("cf_custom_domain", "").apply()
+            ""
+        } else {
+            rawCustomDomain
+        }
+
         return CloudflareConfig(
             mode = mode,
             apiToken = prefs.getString("cf_api_token", "") ?: "",
             accountId = prefs.getString("cf_account_id", "") ?: "",
             tunnelToken = prefs.getString("cf_tunnel_token", "") ?: "",
-            customDomain = prefs.getString("cf_custom_domain", "") ?: "",
+            customDomain = sanitizedCustomDomain,
             verifiedAccountEmail = prefs.getString("cf_verified_email", null),
             accountInfo = accountInfo
         )
@@ -702,22 +729,32 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                 bin.parentFile?.mkdirs()
                 onProgress("Connecting: $description...")
                 val url = URL(downloadUrl)
-                val conn = url.openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = false
-                conn.connectTimeout = 12000
-                conn.readTimeout = 20000
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MaaS-Mobile/1.0")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    if (this is HttpsURLConnection) {
+                        try { sslSocketFactory = IPv4SSLSocketFactory() } catch (_: Exception) {}
+                    }
+                    instanceFollowRedirects = false
+                    connectTimeout = 12000
+                    readTimeout = 20000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MaaS-Mobile/1.0")
+                }
 
                 var curConn: HttpURLConnection = conn
                 var redirects = 0
                 while (curConn.responseCode in 300..399 && redirects < 7) {
                     val loc = curConn.getHeaderField("Location") ?: break
+                    val baseUrl = curConn.url
                     curConn.disconnect()
-                    val nextUrl = if (loc.startsWith("http://") || loc.startsWith("https://")) loc else URL(url, loc).toString()
-                    curConn = URL(nextUrl).openConnection() as HttpURLConnection
-                    curConn.connectTimeout = 12000
-                    curConn.readTimeout = 20000
-                    curConn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MaaS-Mobile/1.0")
+                    val nextUrl = if (loc.startsWith("http://") || loc.startsWith("https://")) loc else URL(baseUrl, loc).toString()
+                    curConn = (URL(nextUrl).openConnection() as HttpURLConnection).apply {
+                        if (this is HttpsURLConnection) {
+                            try { sslSocketFactory = IPv4SSLSocketFactory() } catch (_: Exception) {}
+                        }
+                        instanceFollowRedirects = false
+                        connectTimeout = 12000
+                        readTimeout = 20000
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MaaS-Mobile/1.0")
+                    }
                     redirects++
                 }
 
@@ -769,6 +806,7 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
                         // Sync to all bin paths and Ubuntu container if present
                         val syncPaths = listOf(
+                            "usr/bin/cloudflared-real",
                             "bin/cloudflared",
                             "cloudflared",
                             "ubuntu/usr/local/bin/cloudflared",
@@ -853,6 +891,224 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         return if (bin.exists() && bin.canExecute()) bin else null
     }
 
+    /**
+     * Resolves Cloudflare Tunnel v2 edge IPv4 endpoints (`ip:7844`) via Android DNS
+     * and DoH fallback so `cloudflared` can connect without `/etc/resolv.conf`.
+     */
+    private fun resolveCloudflareEdgeEndpoints(): List<String> {
+        fun queryDohA(hostname: String): List<String> {
+            return try {
+                val conn = (URL("https://1.1.1.1/dns-query?name=$hostname&type=A").openConnection() as HttpURLConnection).apply {
+                    if (this is HttpsURLConnection) {
+                        try { sslSocketFactory = IPv4SSLSocketFactory() } catch (_: Exception) {}
+                    }
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/dns-json")
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                val code = conn.responseCode
+                val body = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
+                conn.disconnect()
+                if (body.isBlank()) return emptyList()
+                val answers = JSONObject(body).optJSONArray("Answer") ?: return emptyList()
+                val ips = mutableListOf<String>()
+                for (i in 0 until answers.length()) {
+                    val obj = answers.optJSONObject(i) ?: continue
+                    if (obj.optInt("type") == 1) {
+                        val ip = obj.optString("data", "").trim()
+                        if (ip.isNotBlank() && ip !in ips) ips.add(ip)
+                    }
+                }
+                ips
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        fun resolveRegion(hostname: String): List<String> {
+            val sysIps = try {
+                InetAddress.getAllByName(hostname)
+                    .filterIsInstance<Inet4Address>()
+                    .mapNotNull { it.hostAddress }
+                    .distinct()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        val ips = if (sysIps.isNotEmpty()) sysIps else queryDohA(hostname)
+            return ips.take(2).map { "$it:7844" }
+        }
+
+        val r1 = resolveRegion("region1.v2.argotunnel.com")
+        val r2 = resolveRegion("region2.v2.argotunnel.com")
+        val combined = mutableListOf<String>()
+        val maxLen = maxOf(r1.size, r2.size)
+        for (i in 0 until maxLen) {
+            if (i < r1.size) combined.add(r1[i])
+            if (i < r2.size) combined.add(r2[i])
+        }
+        return if (combined.isNotEmpty()) {
+            combined
+        } else {
+            listOf(
+                "198.41.192.167:7844",
+                "198.41.200.113:7844",
+                "198.41.192.47:7844",
+                "198.41.200.53:7844"
+            )
+        }
+    }
+
+    /**
+     * Queries `trycloudflare.com` authoritative nameservers directly (UDP/53, `RD=0`)
+     * so checking DNS publication never poisons recursive resolvers with `NXDOMAIN`.
+     * Returns `true` when an A record exists, `false` on NXDOMAIN/empty answer, or
+     * `null` if authoritative UDP/53 could not be reached.
+     */
+    private fun isQuickTunnelHostPublished(hostname: String): Boolean? {
+        val labels = hostname.trim().trimEnd('.').split('.').filter { it.isNotEmpty() }
+        if (labels.isEmpty()) return null
+
+        val queryOut = ByteArrayOutputStream()
+        // DNS Header: TxID=0x1357, Flags=0x0000 (standard query, RD=0), QDCOUNT=1
+        queryOut.write(byteArrayOf(0x13, 0x57, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+        for (label in labels) {
+            val bytes = label.toByteArray(StandardCharsets.US_ASCII)
+            if (bytes.size > 63) return null
+            queryOut.write(bytes.size)
+            queryOut.write(bytes)
+        }
+        queryOut.write(0x00) // root terminator
+        queryOut.write(byteArrayOf(0x00, 0x01, 0x00, 0x01)) // QTYPE=A, QCLASS=IN
+        val queryBytes = queryOut.toByteArray()
+
+        val nsTargets = listOf(
+            "108.162.193.191", // kevin.ns.cloudflare.com
+            "172.64.33.191"    // marjory.ns.cloudflare.com
+        )
+        var sawResponse = false
+        for (nsIp in nsTargets) {
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket()
+                sock.soTimeout = 3000
+                val addr = InetAddress.getByName(nsIp)
+                sock.send(DatagramPacket(queryBytes, queryBytes.size, addr, 53))
+                val buf = ByteArray(512)
+                val resp = DatagramPacket(buf, buf.size)
+                sock.receive(resp)
+                if (resp.length >= 12) {
+                    sawResponse = true
+                    val rcode = buf[3].toInt() and 0x0F
+                    val anCount = ((buf[6].toInt() and 0xFF) shl 8) or (buf[7].toInt() and 0xFF)
+                    if (rcode == 0 && anCount > 0) return true
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { sock?.close() } catch (_: Exception) {}
+            }
+        }
+        return if (sawResponse) false else null
+    }
+
+    private fun queryDohHostPublished(hostname: String): Boolean? {
+        val endpoints = listOf(
+            "https://1.1.1.1/dns-query?name=$hostname&type=A",
+            "https://dns.google/resolve?name=$hostname&type=A"
+        )
+        var sawResponse = false
+        for (urlStr in endpoints) {
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    if (this is HttpsURLConnection) {
+                        try { sslSocketFactory = IPv4SSLSocketFactory() } catch (_: Exception) {}
+                    }
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/dns-json")
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                val code = conn.responseCode
+                val body = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
+                conn.disconnect()
+                if (body.isNotBlank()) {
+                    sawResponse = true
+                    val json = JSONObject(body)
+                    val status = json.optInt("Status", -1)
+                    val answers = json.optJSONArray("Answer")
+                    if (status == 0 && answers != null && answers.length() > 0) return true
+                }
+            } catch (_: Exception) {}
+        }
+        return if (sawResponse) false else null
+    }
+
+    /**
+     * Exports Android's system trusted CAs into `certFile` when missing so Go binaries
+     * can validate TLS certificates across Android versions (including APEX CA stores).
+     */
+    private fun ensureSystemCaBundle(certFile: File) {
+        try {
+            if (certFile.exists() && certFile.length() > 1024L) return
+            certFile.parentFile?.mkdirs()
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            tmf.init(null as KeyStore?)
+            val x509Tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull() ?: return
+            val issuers = x509Tm.acceptedIssuers
+            if (issuers.isEmpty()) return
+            val sb = StringBuilder()
+            for (cert: X509Certificate in issuers) {
+                val b64 = Base64.encodeToString(cert.encoded, Base64.NO_WRAP)
+                sb.append("-----BEGIN CERTIFICATE-----\n")
+                var i = 0
+                while (i < b64.length) {
+                    val end = minOf(i + 64, b64.length)
+                    sb.append(b64, i, end).append('\n')
+                    i = end
+                }
+                sb.append("-----END CERTIFICATE-----\n")
+            }
+            certFile.writeText(sb.toString())
+            certFile.setReadable(true, false)
+        } catch (_: Exception) {}
+    }
+
+    private fun applyTunnelEnvironment(
+        env: MutableMap<String, String>,
+        binDir: File,
+        libDir: File,
+        workDir: File,
+        usrDir: File,
+        tmpDir: File,
+        certFile: File,
+        useUbuntuPRoot: Boolean
+    ) {
+        env["PATH"] = "${binDir.absolutePath}:/system/bin:/system/xbin"
+        env["LD_LIBRARY_PATH"] = "${libDir.absolutePath}:/system/lib64:/system/lib"
+        env["HOME"] = workDir.absolutePath
+        env["PREFIX"] = usrDir.absolutePath
+        env["TMPDIR"] = tmpDir.absolutePath
+        env["TUNNEL_EDGE_IP_VERSION"] = "4"
+        env.remove("HTTP_PROXY")
+        env.remove("HTTPS_PROXY")
+        env.remove("http_proxy")
+        env.remove("https_proxy")
+        if (useUbuntuPRoot) {
+            // Inside PRoot Ubuntu, /etc/resolv.conf and /etc/ssl/certs/ca-certificates.crt exist natively.
+            env.remove("SSL_CERT_FILE")
+            env.remove("SSL_CERT_DIR")
+            env.remove("CURL_CA_BUNDLE")
+            env.remove("GODEBUG")
+        } else {
+            env["SSL_CERT_DIR"] = "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
+            env["GODEBUG"] = "netdns=go"
+            if (certFile.exists()) {
+                env["SSL_CERT_FILE"] = certFile.absolutePath
+                env["CURL_CA_BUNDLE"] = certFile.absolutePath
+            }
+        }
+    }
+
     private fun startTunnelInternal(
         targetPort: Int,
         serviceName: String? = null,
@@ -863,10 +1119,16 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         tunnelToken: String?,
         logCallback: (LogEntry) -> Unit = {}
     ): String {
+        val mySessionId = tunnelSessionId.incrementAndGet()
+        dnsWaitJob?.cancel()
+        dnsWaitJob = null
+        activeTunnelJob?.cancel()
+        activeTunnelJob = null
         try {
             activeProcess?.destroyForcibly()
             activeProcess = null
         } catch (_: Exception) {}
+        tunnelRunning = false
 
         val initialUrl = if (isCustom && !customDomain.isNullOrBlank()) {
             val domain = customDomain.trim().removePrefix("https://").removePrefix("http://")
@@ -884,7 +1146,7 @@ class CloudflareTunnelManager(private val context: Context? = null) {
             statusMessage = "Starting ${if (isCustom) "custom domain" else "quick"} tunnel on port :$targetPort..."
         )
 
-        scope.launch(Dispatchers.IO) {
+        activeTunnelJob = scope.launch(Dispatchers.IO) {
             try {
                 // Step 1: Ensure cloudflared binary is installed and matches host architecture
                 val currentArch = getDeviceArch()
@@ -909,25 +1171,42 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                         logCallback(LogEntry(level = LogLevel.INFO, message = "Setting up cloudflared engine ($currentArch)..."))
                         if (directTermuxSDK != null) {
                             directTermuxSDK.installCloudflaredSync { p ->
-                                _tunnelState.value = _tunnelState.value.copy(statusMessage = p)
+                                if (tunnelSessionId.get() == mySessionId) {
+                                    _tunnelState.value = _tunnelState.value.copy(statusMessage = p)
+                                }
                             }
                             getCloudflaredBinary().takeIf { it.exists() && it.canExecute() && it.length() > 500_000 && isMatchingElfArch(it, currentArch) }
                         } else {
                             ensureCloudflaredInstalled { p ->
-                                _tunnelState.value = _tunnelState.value.copy(statusMessage = p)
+                                if (tunnelSessionId.get() == mySessionId) {
+                                    _tunnelState.value = _tunnelState.value.copy(statusMessage = p)
+                                }
                             }
                         }
                     }
                 }
 
-                // Step 2: Build base command (binary path only - args added per-attempt)
+                if (!isActive || tunnelSessionId.get() != mySessionId) return@launch
+
+                // Step 2: Prepare PRoot fallback and direct native execution helpers
                 val ubuntuLauncher = File(context?.filesDir ?: File("/data/local/tmp"), "launch_ubuntu.sh")
                 val isUbuntuAvailable = ubuntuLauncher.exists() && ubuntuLauncher.canExecute() &&
                     (File(context?.filesDir, "ubuntu/bin/bash").exists() || File(context?.filesDir, "ubuntu/usr/bin/bash").exists())
                 val ubuntuCloudflared = File(context?.filesDir, "ubuntu/usr/local/bin/cloudflared")
 
-                // Prefer http2 on emulators/mobile (QUIC/UDP often blocked). Rotate per attempt.
-                // Attempt 1,2 → http2 | Attempt 3,4 → quic | Attempt 5 → auto
+                if (isUbuntuAvailable && cloudflaredBin != null && cloudflaredBin.exists() &&
+                    (!ubuntuCloudflared.exists() || ubuntuCloudflared.length() != cloudflaredBin.length() || !isMatchingElfArch(ubuntuCloudflared, currentArch))
+                ) {
+                    try {
+                        ubuntuCloudflared.parentFile?.mkdirs()
+                        cloudflaredBin.copyTo(ubuntuCloudflared, overwrite = true)
+                        ubuntuCloudflared.setReadable(true, false)
+                        ubuntuCloudflared.setExecutable(true, false)
+                        try { Os.chmod(ubuntuCloudflared.absolutePath, 493) } catch (_: Exception) {}
+                    } catch (_: Exception) {}
+                }
+
+                // Prefer http2 on emulators/mobile (QUIC/UDP often blocked or hits netlinkrib). Rotate per attempt.
                 val protocolByAttempt = listOf("http2", "http2", "quic", "quic", "auto")
 
                 if (cloudflaredBin != null) {
@@ -938,6 +1217,18 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                     try {
                         Runtime.getRuntime().exec(arrayOf("chmod", "755", cloudflaredBin.absolutePath)).waitFor()
                     } catch (_: Exception) {}
+                }
+
+                if (cloudflaredBin == null && !(isUbuntuAvailable && ubuntuCloudflared.exists())) {
+                    val err = "cloudflared binary could not be downloaded or executed for $currentArch"
+                    _tunnelState.value = _tunnelState.value.copy(
+                        status = TunnelStatus.ERROR,
+                        publicUrl = null,
+                        error = err,
+                        statusMessage = err
+                    )
+                    logCallback(LogEntry(level = LogLevel.ERROR, message = err))
+                    return@launch
                 }
 
                 val workDir = directTermuxSDK?.homeDir ?: context?.filesDir ?: File("/data/local/tmp")
@@ -955,51 +1246,74 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
                 val binDir = directTermuxSDK?.binDir ?: File(usrDir, "bin")
                 val libDir = directTermuxSDK?.libDir ?: File(usrDir, "lib")
+                val tmpDir = (directTermuxSDK?.tmpDir ?: File(usrDir, "tmp")).apply { mkdirs() }
                 val certFile = File(etcDir, "tls/cert.pem")
+                ensureSystemCaBundle(certFile)
+
+                val proxyPort = if (!isCustom) LocalConnectProxy.start() else 0
+                val edgeEndpoints = resolveCloudflareEdgeEndpoints()
 
                 var attempt = 1
                 val maxAttempts = if (!isCustom) 5 else 2
                 var tunnelEstablished = false
+                var lastErrorLine: String? = null
 
-                while (attempt <= maxAttempts && !tunnelEstablished) {
+                while (attempt <= maxAttempts && !tunnelEstablished && isActive && tunnelSessionId.get() == mySessionId) {
                     val protocol = protocolByAttempt.getOrElse(attempt - 1) { "http2" }
                     if (attempt > 1) {
-                        val delayMs = if (attempt <= 3) 3000L else 5000L
-                        logCallback(LogEntry(level = LogLevel.INFO, message = "Retrying quick tunnel (attempt $attempt/$maxAttempts, protocol=$protocol)..."))
+                        val delayMs = if (attempt <= 3) 2000L else 4000L
+                        logCallback(LogEntry(level = LogLevel.INFO, message = "Retrying ${if (isCustom) "tunnel" else "quick tunnel"} (attempt $attempt/$maxAttempts, protocol=$protocol)..."))
                         _tunnelState.value = _tunnelState.value.copy(
                             status = TunnelStatus.CONNECTING,
-                            statusMessage = "Retrying quick tunnel (attempt $attempt/$maxAttempts, $protocol)..."
+                            statusMessage = "Retrying tunnel (attempt $attempt/$maxAttempts, $protocol)..."
                         )
                         delay(delayMs)
+                        if (!isActive || tunnelSessionId.get() != mySessionId) break
                     } else {
-                        logCallback(LogEntry(level = LogLevel.INFO, message = "Starting quick tunnel (protocol=$protocol)..."))
+                        logCallback(LogEntry(level = LogLevel.INFO, message = "Starting ${if (isCustom) "custom" else "quick"} tunnel (protocol=$protocol)..."))
                     }
 
-                    // Build per-attempt args with selected protocol
-                    val tunnelSubArgs = if (isCustom && !tunnelToken.isNullOrBlank()) {
+                    val runArch = getDeviceArch()
+                    val canRunDirect = cloudflaredBin != null && cloudflaredBin.exists() && cloudflaredBin.canExecute() && isMatchingElfArch(cloudflaredBin, runArch)
+                    val canRunUbuntu = isUbuntuAvailable && ubuntuCloudflared.exists() && ubuntuCloudflared.canExecute() && isMatchingElfArch(ubuntuCloudflared, runArch)
+                    // Prefer direct native execution with local quick-service proxy + pre-resolved edge IPs;
+                    // fall back to PRoot on attempt 2/4 if available and direct fails.
+                    val useUbuntuForAttempt = canRunUbuntu && (!canRunDirect || attempt == 2 || attempt == 4)
+
+                    val tunnelSubArgs = mutableListOf("tunnel", "--no-prechecks", "--edge-ip-version", "4", "--protocol", protocol, "--ha-connections", "1", "--no-autoupdate")
+                    if (!useUbuntuForAttempt) {
+                        if (!isCustom && proxyPort > 0) {
+                            tunnelSubArgs.add("--quick-service")
+                            tunnelSubArgs.add("http://127.0.0.1:$proxyPort")
+                        }
+                        if (!(isCustom && !tunnelToken.isNullOrBlank())) {
+                            for (ep in edgeEndpoints) {
+                                tunnelSubArgs.add("--edge")
+                                tunnelSubArgs.add(ep)
+                            }
+                        }
+                    }
+
+                    if (isCustom && !tunnelToken.isNullOrBlank()) {
                         val cleanToken = extractCleanToken(tunnelToken) ?: tunnelToken!!.trim()
-                        listOf("tunnel", "--edge-ip-version", "4", "--protocol", protocol, "--ha-connections", "1", "--no-autoupdate", "run", "--token", cleanToken)
+                        tunnelSubArgs.addAll(listOf("run", "--token", cleanToken))
                     } else if (isCustom && !customDomain.isNullOrBlank()) {
                         val domain = customDomain!!.trim().removePrefix("https://").removePrefix("http://")
-                        listOf("tunnel", "--edge-ip-version", "4", "--protocol", protocol, "--ha-connections", "1", "--url", "http://127.0.0.1:$targetPort", "--hostname", domain, "--no-autoupdate")
+                        tunnelSubArgs.addAll(listOf("--url", "http://127.0.0.1:$targetPort", "--hostname", domain))
                     } else {
-                        listOf("tunnel", "--edge-ip-version", "4", "--protocol", protocol, "--ha-connections", "1", "--url", "http://127.0.0.1:$targetPort", "--no-autoupdate")
+                        tunnelSubArgs.addAll(listOf("--url", "http://127.0.0.1:$targetPort"))
                     }
 
-                    // Build command list for this attempt - Direct binary invocation FIRST!
                     val cmdList = mutableListOf<String>()
-                    val runArch = getDeviceArch()
-                    if (cloudflaredBin != null && cloudflaredBin.exists() && cloudflaredBin.canExecute() && isMatchingElfArch(cloudflaredBin, runArch)) {
-                        // Direct native binary invocation on Android Bionic - fastest and most reliable!
-                        cmdList.add(cloudflaredBin.absolutePath)
-                        cmdList.addAll(tunnelSubArgs)
-                    } else if (isUbuntuAvailable && ubuntuCloudflared.exists() && ubuntuCloudflared.canExecute() && isMatchingElfArch(ubuntuCloudflared, runArch)) {
+                    if (useUbuntuForAttempt) {
                         cmdList.add("/system/bin/sh")
                         cmdList.add(ubuntuLauncher.absolutePath)
                         cmdList.add("-c")
-                        cmdList.add("cloudflared " + tunnelSubArgs.joinToString(" ") { "\"$it\"" })
+                        cmdList.add("/usr/local/bin/cloudflared " + tunnelSubArgs.joinToString(" ") { "\"$it\"" })
+                    } else if (canRunDirect) {
+                        cmdList.add(cloudflaredBin!!.absolutePath)
+                        cmdList.addAll(tunnelSubArgs)
                     } else {
-                        // Fallback: shell wrapper
                         val binPath = cloudflaredBin?.absolutePath ?: "cloudflared"
                         cmdList.add("/system/bin/sh")
                         cmdList.add("-c")
@@ -1011,50 +1325,18 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                     logCallback(LogEntry(level = LogLevel.INFO, message = "Launching: ${cmdList.joinToString(" ")}"))
 
                     val pb = ProcessBuilder(cmdList)
-                    val env = pb.environment()
-                    env["PATH"] = "${binDir.absolutePath}:/system/bin:/system/xbin"
-                    env["LD_LIBRARY_PATH"] = "${libDir.absolutePath}:/system/lib64:/system/lib"
-                    env["HOME"] = workDir.absolutePath
-                    env["PREFIX"] = usrDir.absolutePath
-                    env["TMPDIR"] = (directTermuxSDK?.tmpDir ?: File(usrDir, "tmp")).absolutePath
-                    env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
-                    env["TUNNEL_EDGE_IP_VERSION"] = "4"
-                    env["GODEBUG"] = "netdns=go"
-                    env.remove("HTTP_PROXY")
-                    env.remove("HTTPS_PROXY")
-                    env.remove("http_proxy")
-                    env.remove("https_proxy")
-                    if (certFile.exists()) {
-                        env["SSL_CERT_FILE"] = certFile.absolutePath
-                        env["CURL_CA_BUNDLE"] = certFile.absolutePath
-                    }
-
+                    applyTunnelEnvironment(pb.environment(), binDir, libDir, workDir, usrDir, tmpDir, certFile, useUbuntuForAttempt)
                     pb.directory(workDir)
                     pb.redirectErrorStream(true)
 
                     val process = try {
                         pb.start()
                     } catch (e: Exception) {
+                        if (cmdList.firstOrNull() == "/system/bin/sh") throw e
                         logCallback(LogEntry(level = LogLevel.WARN, message = "Direct spawn error (${e.message}), attempting shell launcher..."))
-                        val shCmd = listOf("/system/bin/sh", "-c", cmdList.joinToString(" ") { "\"$it\"" })
+                        val shCmd = listOf("/system/bin/sh", "-c", "exec " + cmdList.joinToString(" ") { "\"$it\"" })
                         val fallbackPb = ProcessBuilder(shCmd)
-                        val fallbackEnv = fallbackPb.environment()
-                        fallbackEnv["PATH"] = "${binDir.absolutePath}:/system/bin:/system/xbin"
-                        fallbackEnv["LD_LIBRARY_PATH"] = "${libDir.absolutePath}:/system/lib64:/system/lib"
-                        fallbackEnv["HOME"] = workDir.absolutePath
-                        fallbackEnv["PREFIX"] = usrDir.absolutePath
-                        fallbackEnv["TMPDIR"] = (directTermuxSDK?.tmpDir ?: File(usrDir, "tmp")).absolutePath
-                        fallbackEnv["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
-                        fallbackEnv["TUNNEL_EDGE_IP_VERSION"] = "4"
-                        fallbackEnv["GODEBUG"] = "netdns=go"
-                        fallbackEnv.remove("HTTP_PROXY")
-                        fallbackEnv.remove("HTTPS_PROXY")
-                        fallbackEnv.remove("http_proxy")
-                        fallbackEnv.remove("https_proxy")
-                        if (certFile.exists()) {
-                            fallbackEnv["SSL_CERT_FILE"] = certFile.absolutePath
-                            fallbackEnv["CURL_CA_BUNDLE"] = certFile.absolutePath
-                        }
+                        applyTunnelEnvironment(fallbackPb.environment(), binDir, libDir, workDir, usrDir, tmpDir, certFile, useUbuntuForAttempt)
                         fallbackPb.directory(workDir)
                         fallbackPb.redirectErrorStream(true)
                         fallbackPb.start()
@@ -1062,9 +1344,14 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
                     activeProcess = process
                     tunnelRunning = true
+                    var pendingQuickUrl: String? = null
                     val reader = BufferedReader(InputStreamReader(process.inputStream))
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
+                        if (!isActive || tunnelSessionId.get() != mySessionId) {
+                            try { process.destroyForcibly() } catch (_: Exception) {}
+                            break
+                        }
                         line?.let { l ->
                             if (l.isNotBlank()) {
                                 logCallback(LogEntry(level = LogLevel.SYSTEM, message = "[cloudflared] $l"))
@@ -1072,71 +1359,184 @@ class CloudflareTunnelManager(private val context: Context? = null) {
 
                             val ignoredHosts = setOf(
                                 "api.cloudflare.com", "cloudflare.com", "www.cloudflare.com",
-                                "api.trycloudflare.com", "trycloudflare.com",
+                                "developers.cloudflare.com", "api.trycloudflare.com", "trycloudflare.com",
                                 "pkg.cloudflare.com", "update.argotunnel.com", "protocol.argotunnel.com",
                                 "h2.cftunnel.com", "quic.cftunnel.com"
                             )
 
-                            val isErrLine = l.contains("failed", ignoreCase = true) || l.contains("error", ignoreCase = true)
-                            val tryMatch = Regex("""https://([a-zA-Z0-9-]+)\.trycloudflare\.com""").find(l)
-                            val liveUrl: String? = if (tryMatch != null && tryMatch.groupValues[1] != "api" && tryMatch.groupValues[1] != "www" && !isErrLine) {
-                                tryMatch.value
-                            } else if (isCustom && !customDomain.isNullOrBlank()) {
-                                val cleanCustom = customDomain.trim().removePrefix("https://").removePrefix("http://")
-                                if ((l.contains(cleanCustom, ignoreCase = true) || l.contains("Registered tunnel connection", ignoreCase = true)) && !isErrLine) {
-                                    "https://$cleanCustom"
-                                } else null
-                            } else {
-                                val generalMatch = Regex("""https://([a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,})""").find(l)
-                                if (generalMatch != null && !isErrLine) {
-                                    val host = generalMatch.groupValues[1].lowercase()
-                                    if (host !in ignoredHosts && !host.endsWith(".cftunnel.com") && !host.endsWith(".argotunnel.com") && host != "cloudflare.com") {
-                                        generalMatch.value
-                                    } else null
-                                } else null
-                            }
+                            val isErrLine = l.contains("ERR ") ||
+                                l.contains("failed to ", ignoreCase = true) ||
+                                l.contains("fatal", ignoreCase = true) ||
+                                l.contains("connection refused", ignoreCase = true) ||
+                                l.contains("invalid tunnel token", ignoreCase = true)
+                            val isBenignIcmpWarn = l.contains("ping_group_range", ignoreCase = true) ||
+                                l.contains("ICMP proxy feature is disabled", ignoreCase = true)
 
-                            if (liveUrl != null) {
-                                tunnelEstablished = true
-                                _tunnelState.value = _tunnelState.value.copy(
-                                    status = TunnelStatus.CONNECTED,
-                                    publicUrl = liveUrl,
-                                    mode = if (isCustom) TunnelMode.CUSTOM_DOMAIN else TunnelMode.QUICK_TUNNEL,
-                                    customDomain = if (isCustom) customDomain else null,
-                                    targetPort = targetPort,
-                                    targetServiceName = serviceName,
-                                    error = null,
-                                    connectedAt = System.currentTimeMillis(),
-                                    statusMessage = if (isCustom) "Connected to custom domain: $liveUrl" else "Live Quick Tunnel: $liveUrl"
-                                )
-                                logCallback(LogEntry(level = LogLevel.SUCCESS, message = "Tunnel established: $liveUrl -> localhost:$targetPort (${serviceName ?: "Service"})"))
-                            }
+                            if (!isCustom) {
+                                val tryMatch = Regex("""https://([a-zA-Z0-9-]+)\.trycloudflare\.com""").find(l)
+                                if (tryMatch != null && tryMatch.groupValues[1] != "api" && tryMatch.groupValues[1] != "www" && !isErrLine) {
+                                    pendingQuickUrl = tryMatch.value
+                                    if (!tunnelEstablished) {
+                                        _tunnelState.value = _tunnelState.value.copy(
+                                            status = TunnelStatus.CONNECTING,
+                                            publicUrl = pendingQuickUrl,
+                                            mode = TunnelMode.QUICK_TUNNEL,
+                                            customDomain = null,
+                                            targetPort = targetPort,
+                                            targetServiceName = serviceName,
+                                            error = null,
+                                            statusMessage = "Connecting edge route for $pendingQuickUrl..."
+                                        )
+                                    }
+                                } else if (pendingQuickUrl != null && !tunnelEstablished &&
+                                    l.contains("Registered tunnel connection", ignoreCase = true)
+                                ) {
+                                    val liveUrl = pendingQuickUrl!!
+                                    val quickHost = try { URI(liveUrl).host } catch (_: Exception) { null }
+                                    tunnelEstablished = true
+                                    val dnsReady = if (quickHost.isNullOrBlank()) {
+                                        true
+                                    } else {
+                                        isQuickTunnelHostPublished(quickHost) ?: queryDohHostPublished(quickHost) == true
+                                    }
 
-                            if (l.contains("fatal", ignoreCase = true) || l.contains("invalid tunnel token", ignoreCase = true)) {
-                                if (_tunnelState.value.status != TunnelStatus.CONNECTED) {
-                                    _tunnelState.value = _tunnelState.value.copy(
-                                        status = TunnelStatus.ERROR,
-                                        publicUrl = null,
-                                        error = l.trim()
-                                    )
+                                    if (dnsReady) {
+                                        _tunnelState.value = _tunnelState.value.copy(
+                                            status = TunnelStatus.CONNECTED,
+                                            publicUrl = liveUrl,
+                                            mode = TunnelMode.QUICK_TUNNEL,
+                                            customDomain = null,
+                                            targetPort = targetPort,
+                                            targetServiceName = serviceName,
+                                            error = null,
+                                            connectedAt = System.currentTimeMillis(),
+                                            statusMessage = "Live Quick Tunnel: $liveUrl"
+                                        )
+                                        logCallback(LogEntry(level = LogLevel.SUCCESS, message = "Tunnel established: $liveUrl -> localhost:$targetPort (${serviceName ?: "Service"})"))
+                                    } else {
+                                        _tunnelState.value = _tunnelState.value.copy(
+                                            status = TunnelStatus.CONNECTING,
+                                            publicUrl = liveUrl,
+                                            mode = TunnelMode.QUICK_TUNNEL,
+                                            customDomain = null,
+                                            targetPort = targetPort,
+                                            targetServiceName = serviceName,
+                                            error = null,
+                                            statusMessage = "Edge connected; awaiting Cloudflare DNS propagation for $quickHost..."
+                                        )
+                                        logCallback(LogEntry(level = LogLevel.WARN, message = "Edge connected ($liveUrl), waiting for Cloudflare trycloudflare.com DNS propagation before opening (do not restart tunnel)."))
+                                        dnsWaitJob?.cancel()
+                                        dnsWaitJob = scope.launch(Dispatchers.IO) {
+                                            val waitStartMs = System.currentTimeMillis()
+                                            while (isActive && tunnelSessionId.get() == mySessionId && tunnelRunning) {
+                                                val directRes = isQuickTunnelHostPublished(quickHost!!)
+                                                val ready = if (directRes != null) {
+                                                    directRes
+                                                } else {
+                                                    // Back off past trycloudflare.com 60s SOA negative TTL when UDP 53 is unreachable
+                                                    delay(65_000L)
+                                                    if (!isActive || tunnelSessionId.get() != mySessionId || !tunnelRunning) break
+                                                    queryDohHostPublished(quickHost) == true
+                                                }
+                                                if (ready) {
+                                                    _tunnelState.value = _tunnelState.value.copy(
+                                                        status = TunnelStatus.CONNECTED,
+                                                        publicUrl = liveUrl,
+                                                        mode = TunnelMode.QUICK_TUNNEL,
+                                                        customDomain = null,
+                                                        targetPort = targetPort,
+                                                        targetServiceName = serviceName,
+                                                        error = null,
+                                                        connectedAt = System.currentTimeMillis(),
+                                                        statusMessage = "Live Quick Tunnel: $liveUrl"
+                                                    )
+                                                    logCallback(LogEntry(level = LogLevel.SUCCESS, message = "Tunnel DNS published & live: $liveUrl -> localhost:$targetPort (${serviceName ?: "Service"})"))
+                                                    break
+                                                }
+                                                val elapsedSec = ((System.currentTimeMillis() - waitStartMs) / 1000L).coerceAtLeast(1L)
+                                                _tunnelState.value = _tunnelState.value.copy(
+                                                    statusMessage = "Edge connected; awaiting Cloudflare DNS (${elapsedSec}s)... do not restart"
+                                                )
+                                                delay(8_000L)
+                                            }
+                                        }
+                                    }
                                 }
-                                logCallback(LogEntry(level = LogLevel.ERROR, message = "[cloudflared error] $l"))
+                            } else {
+                                val liveUrl: String? = if (!customDomain.isNullOrBlank()) {
+                                    val cleanCustom = customDomain.trim().removePrefix("https://").removePrefix("http://")
+                                    if ((l.contains(cleanCustom, ignoreCase = true) || l.contains("Registered tunnel connection", ignoreCase = true)) && !isErrLine) {
+                                        "https://$cleanCustom"
+                                    } else null
+                                } else {
+                                    val generalMatch = Regex("""https://([a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,})""").find(l)
+                                    if (generalMatch != null && !isErrLine) {
+                                        val host = generalMatch.groupValues[1].lowercase()
+                                        if (host !in ignoredHosts && !host.endsWith(".cftunnel.com") && !host.endsWith(".argotunnel.com") && host != "cloudflare.com") {
+                                            generalMatch.value
+                                        } else null
+                                    } else null
+                                }
+
+                                if (liveUrl != null) {
+                                    tunnelEstablished = true
+                                    _tunnelState.value = _tunnelState.value.copy(
+                                        status = TunnelStatus.CONNECTED,
+                                        publicUrl = liveUrl,
+                                        mode = TunnelMode.CUSTOM_DOMAIN,
+                                        customDomain = customDomain,
+                                        targetPort = targetPort,
+                                        targetServiceName = serviceName,
+                                        error = null,
+                                        connectedAt = System.currentTimeMillis(),
+                                        statusMessage = "Connected to custom domain: $liveUrl"
+                                    )
+                                    logCallback(LogEntry(level = LogLevel.SUCCESS, message = "Tunnel established: $liveUrl -> localhost:$targetPort (${serviceName ?: "Service"})"))
+                                }
+                            }
+
+                            if (isErrLine && !isBenignIcmpWarn) {
+                                lastErrorLine = l.trim()
+                                if (l.contains("fatal", ignoreCase = true) || l.contains("invalid tunnel token", ignoreCase = true)) {
+                                    if (_tunnelState.value.status != TunnelStatus.CONNECTED) {
+                                        _tunnelState.value = _tunnelState.value.copy(
+                                            status = TunnelStatus.ERROR,
+                                            publicUrl = null,
+                                            error = lastErrorLine
+                                        )
+                                    }
+                                    logCallback(LogEntry(level = LogLevel.ERROR, message = "[cloudflared error] $l"))
+                                }
                             }
                         }
                     }
 
                     val exitCode = process.waitFor()
+                    dnsWaitJob?.cancel()
+                    dnsWaitJob = null
                     activeProcess = null
                     tunnelRunning = false
+                    if (!isActive || tunnelSessionId.get() != mySessionId) {
+                        return@launch
+                    }
                     logCallback(LogEntry(level = LogLevel.INFO, message = "cloudflared exited (code=$exitCode, attempt=${attempt-1}/$maxAttempts)"))
 
                     if (tunnelEstablished) {
+                        _tunnelState.value = _tunnelState.value.copy(
+                            status = TunnelStatus.DISCONNECTED,
+                            publicUrl = null,
+                            statusMessage = "Tunnel process ended (code=$exitCode)"
+                        )
                         break
                     }
                 }
 
+                if (!isActive || tunnelSessionId.get() != mySessionId) {
+                    return@launch
+                }
+
                 if (!tunnelEstablished) {
-                    val lastError = _tunnelState.value.error ?: "Unable to establish Cloudflare edge tunnel. Check logs for details."
+                    val lastError = lastErrorLine ?: _tunnelState.value.error ?: "Unable to establish Cloudflare edge tunnel. Check logs for details."
                     _tunnelState.value = _tunnelState.value.copy(
                         status = TunnelStatus.ERROR,
                         publicUrl = null,
@@ -1151,9 +1551,18 @@ class CloudflareTunnelManager(private val context: Context? = null) {
                         statusMessage = "Tunnel process ended"
                     )
                 }
-            } catch (e: Exception) {
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                dnsWaitJob?.cancel()
+                dnsWaitJob = null
+                activeProcess?.destroyForcibly()
                 activeProcess = null
                 tunnelRunning = false
+            } catch (e: Exception) {
+                dnsWaitJob?.cancel()
+                dnsWaitJob = null
+                activeProcess = null
+                tunnelRunning = false
+                if (tunnelSessionId.get() != mySessionId) return@launch
                 val err = e.message ?: "Tunnel launch failed"
                 _tunnelState.value = _tunnelState.value.copy(
                     status = TunnelStatus.ERROR,
@@ -1169,6 +1578,11 @@ class CloudflareTunnelManager(private val context: Context? = null) {
     }
 
     fun stopTunnel(directTermuxSDK: DirectTermuxSDK? = null, logCallback: (LogEntry) -> Unit = {}) {
+        tunnelSessionId.incrementAndGet()
+        dnsWaitJob?.cancel()
+        dnsWaitJob = null
+        activeTunnelJob?.cancel()
+        activeTunnelJob = null
         try {
             activeProcess?.destroyForcibly()
             activeProcess = null
@@ -1176,11 +1590,11 @@ class CloudflareTunnelManager(private val context: Context? = null) {
         if (tunnelRunning) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    val p = ProcessBuilder("sh", "-c", "pkill cloudflared 2>/dev/null; true").start()
+                    val p = ProcessBuilder("sh", "-c", "pkill -x cloudflared 2>/dev/null; pkill -x cloudflared-real 2>/dev/null; true").start()
                     p.waitFor()
                 } catch (_: Exception) {}
             }
-            directTermuxSDK?.execute("pkill cloudflared 2>/dev/null; true")
+            directTermuxSDK?.execute("pkill -x cloudflared 2>/dev/null; pkill -x cloudflared-real 2>/dev/null; true")
         }
         tunnelRunning = false
         _tunnelState.value = TunnelInfo(

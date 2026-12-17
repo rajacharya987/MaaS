@@ -182,13 +182,13 @@ private fun DatabaseConnectionCard(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("cellix_db_config", Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("maas_db_config", Context.MODE_PRIVATE) }
 
     var sqlHost by remember { mutableStateOf(prefs.getString("sql_host", "127.0.0.1") ?: "127.0.0.1") }
     var sqlPort by remember { mutableStateOf(prefs.getString("sql_port", "3306") ?: "3306") }
     var sqlUser by remember { mutableStateOf(prefs.getString("sql_user", "root") ?: "root") }
     var sqlPass by remember { mutableStateOf(prefs.getString("sql_pass", "") ?: "") }
-    var sqlDb by remember { mutableStateOf(prefs.getString("sql_db", "cellix_cloud") ?: "cellix_cloud") }
+    var sqlDb by remember { mutableStateOf(prefs.getString("sql_db", "maas_cloud") ?: "maas_cloud") }
 
     var redisHost by remember { mutableStateOf(prefs.getString("redis_host", "127.0.0.1") ?: "127.0.0.1") }
     var redisPort by remember { mutableStateOf(prefs.getString("redis_port", "6379") ?: "6379") }
@@ -340,7 +340,7 @@ private fun DatabaseConnectionCard(
                                 sqlPort = tempPort.trim().ifBlank { "3306" }
                                 sqlUser = tempUser.trim().ifBlank { "root" }
                                 sqlPass = tempPass.trim()
-                                sqlDb = tempDb.trim().ifBlank { "cellix_cloud" }
+                                sqlDb = tempDb.trim().ifBlank { "maas_cloud" }
                                 editor.putString("sql_host", sqlHost)
                                 editor.putString("sql_port", sqlPort)
                                 editor.putString("sql_user", sqlUser)
@@ -638,7 +638,7 @@ private fun SqlExplorerTab(viewModel: MaaSViewModel) {
     val quickQueries = listOf(
         "SELECT * FROM users;",
         "SELECT * FROM deployments;",
-        "INSERT INTO users (name, email) VALUES ('Guest Dev', 'guest@cellix.cloud');",
+        "INSERT INTO users (name, email) VALUES ('Guest Dev', 'guest@maas.cloud');",
         "SELECT sqlite_version();"
     )
 

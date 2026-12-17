@@ -107,9 +107,11 @@ class DirectTermuxSDK(
     val sdkState: StateFlow<TermuxSDKState> = _sdkState.asStateFlow()
 
     init {
-        createDirectories()
-        setupEnvironmentFiles()
-        refreshState()
+        scope.launch(Dispatchers.IO) {
+            createDirectories()
+            setupEnvironmentFiles()
+            refreshState()
+        }
     }
 
     private fun createDirectories() {
@@ -906,14 +908,18 @@ class DirectTermuxSDK(
         val cfReal = File(binDir, "cloudflared-real")
         val cfBin = File(binDir, "cloudflared")
         val uBin = File(context.filesDir, "ubuntu/usr/local/bin/cloudflared")
-        if ((!cfBin.exists() || cfBin.length() < 500_000) && uBin.exists() && uBin.length() > 500_000) {
+        val arch = getDeviceArch()
+        if (!cfReal.exists() && uBin.exists() && uBin.length() > 500_000 && isMatchingElfArch(uBin, arch)) {
             try {
-                uBin.copyTo(cfBin, overwrite = true)
-                cfBin.setExecutable(true, false)
+                uBin.copyTo(cfReal, overwrite = true)
+                cfReal.setReadable(true, false)
+                cfReal.setExecutable(true, false)
+                try { Os.chmod(cfReal.absolutePath, 493) } catch (_: Exception) {}
+                writeCloudflaredWrapper(cfBin, cfReal)
             } catch (_: Exception) {}
         }
         val hasCf = (cfReal.exists() && cfReal.canExecute() && cfReal.length() > 500_000) ||
-            (cfBin.exists() && cfBin.canExecute() && cfBin.length() > 500_000) ||
+            (cfBin.exists() && cfBin.canExecute() && (cfBin.length() > 500_000 || cfReal.exists())) ||
             (uBin.exists() && uBin.canExecute() && uBin.length() > 500_000)
 
         _sdkState.value = _sdkState.value.copy(
@@ -1568,16 +1574,6 @@ class DirectTermuxSDK(
                 logCallback(LogEntry(level = LogLevel.SUCCESS, message = "cloudflared installed from local storage cache"))
                 return true
             }
-            // Ensure termux is bootstrapped so dpkg-deb is available for extracting native Android packages
-            if (!isBootstrapped()) {
-                _sdkState.value = _sdkState.value.copy(
-                    isCloudflaredInstalling = true,
-                    cloudflaredProgressText = "Setting up Linux core ($arch)..."
-                )
-                android.util.Log.d("Maas", "[INFO] Bootstrapping Linux subsystem before cloudflared setup...")
-                logCallback(LogEntry(level = LogLevel.INFO, message = "Bootstrapping Linux subsystem before cloudflared setup..."))
-                downloadAndInstallBootstrapSync()
-            }
             val downloadTargets = listOf(
                 Triple(
                     "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$cfArch",
@@ -1721,6 +1717,9 @@ class DirectTermuxSDK(
                             mkdirs()
                         }
                         val dpkgDeb = File(binDir, "dpkg-deb")
+                        if (!dpkgDeb.exists() && !isBootstrapped()) {
+                            downloadAndInstallBootstrapSync()
+                        }
                         var extracted = false
                         if (dpkgDeb.exists() && dpkgDeb.canExecute()) {
                             try {

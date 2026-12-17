@@ -163,16 +163,27 @@ fun CloudNodeWaveform(
         label = "phase"
     )
 
+    val path = remember { Path() }
+    val fillPath = remember { Path() }
+    val gradientColors = remember(loadRatio) {
+        listOf(
+            Color(0xFF22C55E).copy(alpha = 0.18f + (loadRatio * 0.20f)),
+            Color.Transparent
+        )
+    }
+    val strokeColor = if (clampedCpu > 80) Color(0xFF4ADE80) else Color(0xFF22C55E)
+
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val path = Path()
-        val fillPath = Path()
+        if (w <= 0f || h <= 0f) return@Canvas
+        path.reset()
+        fillPath.reset()
 
         val baseY = h * 0.65f
         val maxSpikeHeight = (h * 0.45f) * (0.6f + loadRatio * 0.6f)
 
-        val steps = 80
+        val steps = 48
         val dx = w / steps
 
         path.moveTo(0f, baseY)
@@ -205,10 +216,7 @@ fun CloudNodeWaveform(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF22C55E).copy(alpha = 0.18f + (loadRatio * 0.20f)),
-                    Color.Transparent
-                ),
+                colors = gradientColors,
                 startY = 0f,
                 endY = h
             )
@@ -216,7 +224,7 @@ fun CloudNodeWaveform(
 
         drawPath(
             path = path,
-            color = if (clampedCpu > 80) Color(0xFF4ADE80) else Color(0xFF22C55E),
+            color = strokeColor,
             style = Stroke(
                 width = (2.2f + loadRatio * 0.8f).dp.toPx(),
                 cap = StrokeCap.Round,
@@ -302,7 +310,7 @@ fun DashboardScreen(
     onNavigateEC2: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("cellix_user_prefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("maas_user_prefs", Context.MODE_PRIVATE) }
     var userName by remember { mutableStateOf(prefs.getString("user_name", "") ?: "") }
     var showNameDialog by remember { mutableStateOf(userName.isBlank()) }
     var tempNameInput by remember { mutableStateOf(userName) }
@@ -324,7 +332,7 @@ fun DashboardScreen(
             shape = RoundedCornerShape(18.dp),
             title = {
                 Text(
-                    text = if (userName.isBlank()) "Welcome to CellixCloud" else "Personalize Cloud Node",
+                    text = if (userName.isBlank()) "Welcome to MaaS" else "Personalize Cloud Node",
                     color = MaaSWhite,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
@@ -423,7 +431,7 @@ fun DashboardScreen(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "Your Cellix cloud node is running.",
+                text = "Your MaaS cloud node is running.",
                 color = MaaSTextMuted,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Normal
@@ -451,7 +459,7 @@ fun DashboardScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_cellix_mark),
-                            contentDescription = "Cellix Logo",
+                            contentDescription = "MaaS Logo",
                             modifier = Modifier.size(34.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -464,7 +472,7 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Cellix-Node-01",
+                                text = "MaaS-Node-01",
                                 color = MaaSTextDim,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Normal

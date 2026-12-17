@@ -66,10 +66,10 @@ import com.wiperspace.maas.viewmodel.MaaSViewModel
 data class NavTab(val title: String, val icon: ImageVector)
 
 @Composable
-fun CellixLogo(modifier: Modifier = Modifier) {
+fun MaaSLogo(modifier: Modifier = Modifier) {
     Image(
         painter = painterResource(id = R.drawable.ic_cellix_mark),
-        contentDescription = "CellixCloud Logo",
+        contentDescription = "MaaS Logo",
         modifier = modifier
     )
 }
@@ -95,7 +95,7 @@ fun MaaSApp(viewModel: MaaSViewModel) {
     }
 
     if (showNotificationDialog) {
-        CellixNotificationDialog(
+        MaaSNotificationDialog(
             isDaemonRunning = isDaemonRunning,
             tunnelUrl = tunnelInfo.publicUrl,
             servicesCount = services.size,
@@ -122,27 +122,19 @@ fun MaaSApp(viewModel: MaaSViewModel) {
                             .padding(start = 4.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CellixLogo(modifier = Modifier.size(30.dp))
+                        MaaSLogo(modifier = Modifier.size(30.dp))
 
                         Spacer(modifier = Modifier.width(10.dp))
 
                         Column(verticalArrangement = Arrangement.Center) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "Cellix",
-                                    color = MaaSWhite,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Cloud",
-                                    color = MaaSGreen,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
                             Text(
-                                text = "CELLULAR CLOUD AS A SERVICE",
+                                text = "MaaS",
+                                color = MaaSWhite,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "MOBILE AS A SERVICE",
                                 color = MaaSTextMuted,
                                 fontSize = 8.sp,
                                 letterSpacing = 0.5.sp,
@@ -247,46 +239,57 @@ fun MaaSApp(viewModel: MaaSViewModel) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            val hasOpenedTerminal = androidx.compose.runtime.remember { mutableStateOf(false) }
             val isTerminalActive = currentTab == 2
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        alpha = if (isTerminalActive) 1f else 0f
-                        translationX = if (isTerminalActive) 0f else 50000f
-                    }
-            ) {
-                EC2TerminalScreen(viewModel = viewModel)
+            if (isTerminalActive && !hasOpenedTerminal.value) {
+                hasOpenedTerminal.value = true
             }
 
-            when (currentTab) {
-                0 -> DashboardScreen(
-                    viewModel = viewModel,
-                    onNavigateDeploy = { currentTab = 4 },
-                    onNavigateServices = { currentTab = 1 },
-                    onNavigateDatabases = { currentTab = 1 },
-                    onNavigateEC2 = { currentTab = 2 }
-                )
-                1 -> ServicesScreen(
-                    viewModel = viewModel,
-                    onNavigateDeploy = { currentTab = 4 }
-                )
-                2 -> {
-                    // Rendered in persistent Box
+            if (hasOpenedTerminal.value) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = if (isTerminalActive) 1f else 0f
+                        }
+                ) {
+                    EC2TerminalScreen(viewModel = viewModel, isActiveTab = isTerminalActive)
                 }
-                3 -> SettingsScreen(viewModel = viewModel)
-                4 -> DeployWizardScreen(
-                    viewModel = viewModel,
-                    onDeploymentFinished = { currentTab = 1 },
-                    onCancel = { currentTab = 1 }
-                )
+            }
+
+            if (!isTerminalActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaaSBackground)
+                ) {
+                    when (currentTab) {
+                        0 -> DashboardScreen(
+                            viewModel = viewModel,
+                            onNavigateDeploy = { currentTab = 4 },
+                            onNavigateServices = { currentTab = 1 },
+                            onNavigateDatabases = { currentTab = 1 },
+                            onNavigateEC2 = { currentTab = 2 }
+                        )
+                        1 -> ServicesScreen(
+                            viewModel = viewModel,
+                            onNavigateDeploy = { currentTab = 4 }
+                        )
+                        3 -> SettingsScreen(viewModel = viewModel)
+                        4 -> DeployWizardScreen(
+                            viewModel = viewModel,
+                            onDeploymentFinished = { currentTab = 1 },
+                            onCancel = { currentTab = 1 }
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun CellixNotificationDialog(
+fun MaaSNotificationDialog(
     isDaemonRunning: Boolean,
     tunnelUrl: String?,
     servicesCount: Int,
@@ -328,7 +331,7 @@ fun CellixNotificationDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 NotificationItemCard(
                     title = if (isDaemonRunning) "Cloud Daemon Active" else "Cloud Daemon Standby",
-                    description = if (isDaemonRunning) "Cellix background process runner & monitor are active." else "Tap toggle in settings to enable 24/7 background mode.",
+                    description = if (isDaemonRunning) "MaaS background process runner & monitor are active." else "Tap toggle in settings to enable 24/7 background mode.",
                     isSuccess = isDaemonRunning
                 )
 

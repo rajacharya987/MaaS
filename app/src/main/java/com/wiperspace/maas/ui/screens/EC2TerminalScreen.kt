@@ -139,7 +139,7 @@ fun getActiveListeningPorts(): List<Int> {
         if (!ports.contains(port)) {
             try {
                 java.net.Socket().use { s ->
-                    s.connect(java.net.InetSocketAddress("127.0.0.1", port), 50)
+                    s.connect(java.net.InetSocketAddress("127.0.0.1", port), 20)
                     ports.add(port)
                 }
             } catch (_: Exception) {}
@@ -150,7 +150,7 @@ fun getActiveListeningPorts(): List<Int> {
 
 
 @Composable
-fun EC2TerminalScreen(viewModel: MaaSViewModel) {
+fun EC2TerminalScreen(viewModel: MaaSViewModel, isActiveTab: Boolean = true) {
     val context = LocalContext.current
     val sdkState by viewModel.sdkState.collectAsState()
     val ubuntuState by viewModel.ubuntuState.collectAsState()
@@ -180,11 +180,14 @@ fun EC2TerminalScreen(viewModel: MaaSViewModel) {
     val detectedPortTunnelUrl = services.find { it.port == detectedPort }?.tunnelUrl
         ?: if (tunnelInfo.targetPort == detectedPort) tunnelInfo.publicUrl else null
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActiveTab) {
+        if (!isActiveTab) return@LaunchedEffect
         while (isActive) {
             delay(2500)
             try {
-                val listening = getActiveListeningPorts()
+                val listening = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    getActiveListeningPorts()
+                }
                 val candidate = listening.firstOrNull { it != 8080 && it in 1024..65535 }
                 if (candidate != null) {
                     if (candidate != detectedPort) {
@@ -411,6 +414,7 @@ fun EC2TerminalScreen(viewModel: MaaSViewModel) {
                     key (activeTab.id, activeTab.sessionKey) {
                         RealTerminalView (
                             modifier = Modifier.fillMaxSize(),
+                            isVisible = isActiveTab,
                             shellPath = shellPath,
                             shellArgs = shellArgs,
                             workingDirectory = workingDir,

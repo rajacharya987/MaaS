@@ -185,12 +185,19 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
         serviceManager.onStopWorkload = { service -> stopWorkloadProcess(service) }
 
         cleanDumpFiles()
-        startDaemon()
-        embeddedWebServer.start()
-        refreshRedis()
-        refreshStorage()
         startMetricsLoop()
         startProcessMonitoringLoop()
+
+        viewModelScope.launch(Dispatchers.IO) {
+            embeddedWebServer.start()
+            refreshRedis()
+            refreshStorage()
+        }
+
+        viewModelScope.launch {
+            delay(350)
+            startDaemon()
+        }
 
         viewModelScope.launch {
             TermuxBridge.checkLocalEnvironment(getApplication())
@@ -255,7 +262,9 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshContainerProcessesSync() {
         val list = fetchActiveProcesses()
-        _containerProcesses.value = list
+        if (list != _containerProcesses.value) {
+            _containerProcesses.value = list
+        }
     }
 
     fun cleanDumpFiles(onComplete: ((Int) -> Unit)? = null) {
@@ -365,10 +374,10 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     private fun startProcessMonitoringLoop() {
         viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
+                delay(6000)
                 try {
                     refreshContainerProcessesSync()
                 } catch (_: Exception) {}
-                delay(3500)
             }
         }
     }
@@ -456,6 +465,7 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @Synchronized
     private fun addLog(entry: LogEntry) {
         android.util.Log.d("MaaS", "[${entry.level}] ${entry.message}")
         val current = _logs.value.toMutableList()
@@ -466,8 +476,13 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startDaemon() {
         _isDaemonRunning.value = true
-        MaaSDaemonService.start(getApplication())
-        addLog(LogEntry(level = LogLevel.SUCCESS, message = "MaaS 24/7 Cloud Daemon active with partial wake-lock"))
+        try {
+            MaaSDaemonService.start(getApplication())
+            addLog(LogEntry(level = LogLevel.SUCCESS, message = "MaaS 24/7 Cloud Daemon active with partial wake-lock"))
+        } catch (e: Exception) {
+            _isDaemonRunning.value = false
+            addLog(LogEntry(level = LogLevel.WARN, message = "Background daemon deferred: ${e.message}"))
+        }
     }
 
     fun stopDaemon() {
@@ -1006,7 +1021,9 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshStorage() {
-        _storageItems.value = storageManager.listDirectory(storageManager.sitesDir)
+        viewModelScope.launch(Dispatchers.IO) {
+            _storageItems.value = storageManager.listDirectory(storageManager.sitesDir)
+        }
     }
 
     fun createBackup(): String {
@@ -1213,14 +1230,16 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             var ticks = 0L
             while (isActive) {
+                try {
+                    val m = metricsCollector.collectMetrics(
+                        activeServicesCount = serviceManager.getRunningCount(),
+                        totalRequests = serviceManager.totalRequestsCount,
+                        tunnelUrl = tunnelManager.tunnelState.value.publicUrl
+                    ).copy(uptimeSeconds = ticks)
+                    _metrics.value = m
+                } catch (_: Exception) {}
                 delay(5000)
                 ticks += 5
-                val m = metricsCollector.collectMetrics(
-                    activeServicesCount = serviceManager.getRunningCount(),
-                    totalRequests = serviceManager.totalRequestsCount,
-                    tunnelUrl = tunnelManager.tunnelState.value.publicUrl
-                ).copy(uptimeSeconds = ticks)
-                _metrics.value = m
             }
         }
     }

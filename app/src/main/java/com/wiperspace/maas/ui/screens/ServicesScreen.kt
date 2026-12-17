@@ -266,8 +266,8 @@ fun ServicesScreen(
                             (tunnelInfo.targetPort == service.port || (tunnelInfo.targetServiceName != null && tunnelInfo.targetServiceName == service.name))
                         val isConnecting = tunnelInfo.status == TunnelStatus.CONNECTING &&
                             (tunnelInfo.targetPort == service.port || (tunnelInfo.targetServiceName != null && tunnelInfo.targetServiceName == service.name))
-                        val activeUrl = if (isDirectlyTunneled) tunnelInfo.publicUrl else service.tunnelUrl
-                        val isTunneled = isDirectlyTunneled || !activeUrl.isNullOrBlank()
+                        val activeUrl = if (isDirectlyTunneled || isConnecting) tunnelInfo.publicUrl else service.tunnelUrl
+                        val isTunneled = isDirectlyTunneled || (!isConnecting && !activeUrl.isNullOrBlank())
 
                         ServiceCard(
                             service = service,
@@ -529,7 +529,7 @@ fun ServiceCustomDomainDialog(
         CloudflareZone(
             id = "",
             name = customApexInput.trim().ifBlank {
-                if (cfConfig.customDomain.isNotEmpty()) cfConfig.customDomain.substringAfter(".", cfConfig.customDomain) else "wiperspace.com"
+                if (cfConfig.customDomain.isNotEmpty()) cfConfig.customDomain.substringAfter(".", cfConfig.customDomain) else "example.com"
             },
             status = "active"
         )
@@ -841,7 +841,7 @@ fun DomainsAndRoutingView(
     var customZoneInput by remember { mutableStateOf("") }
     var isFetchingDns by remember { mutableStateOf(false) }
     var useSubdomain by remember { mutableStateOf(true) }
-    var subdomainInput by remember { mutableStateOf("cellix") }
+    var subdomainInput by remember { mutableStateOf("maas") }
     var recordType by remember { mutableStateOf("CNAME") } // "CNAME", "TXT"
     var selectedPort by remember(initialPort) { mutableIntStateOf(initialPort) }
     var customPortInput by remember { mutableStateOf("") }

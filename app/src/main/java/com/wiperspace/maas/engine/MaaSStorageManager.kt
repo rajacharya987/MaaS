@@ -1,6 +1,9 @@
 package com.wiperspace.maas.engine
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -26,17 +29,31 @@ data class StorageItem(
         }
 }
 class MaaSStorageManager(private val context: Context) {
-    val rootDir: File = File(context.filesDir,"maas_root").apply { if(!exists())
-    mkdirs() }
-    val sitesDir: File = File(rootDir, "sites").apply {if(!exists()) mkdirs()}
-    val databasesDir: File = File (rootDir, "databases").apply{ if (!exists()) mkdirs()  }
+    private val ioScope = CoroutineScope(Dispatchers.IO)
+    val rootDir: File = File(context.filesDir, "maas_root")
+    val sitesDir: File = File(rootDir, "sites")
+    val databasesDir: File = File(rootDir, "databases")
+    val logsDir: File = File(rootDir, "logs")
+    val backupsDir: File = File(rootDir, "backups")
 
-    val logsDir: File = File(rootDir,"logs").apply { if (!exists()) mkdirs() }
-    val backupsDir : File = File(rootDir, "backups").apply { if (!exists()) mkdirs() }
     init {
-        createDefaultStarterSite()
+        ioScope.launch {
+            ensureDirs()
+            createDefaultStarterSite()
+        }
     }
+
+    @Synchronized
+    fun ensureDirs() {
+        if (!rootDir.exists()) rootDir.mkdirs()
+        if (!sitesDir.exists()) sitesDir.mkdirs()
+        if (!databasesDir.exists()) databasesDir.mkdirs()
+        if (!logsDir.exists()) logsDir.mkdirs()
+        if (!backupsDir.exists()) backupsDir.mkdirs()
+    }
+
     private fun createDefaultStarterSite() {
+        ensureDirs()
         val defaultSite = File(sitesDir, "default")
         if (!defaultSite.exists()) {
             defaultSite.mkdirs()
@@ -51,6 +68,7 @@ class MaaSStorageManager(private val context: Context) {
 
     fun listDirectory(dir: File): List<StorageItem>
     {
+        ensureDirs()
         if (!dir.exists() || !dir.isDirectory) return emptyList()
         return (dir.listFiles() ?: emptyArray()).map { file ->
             StorageItem(
@@ -66,6 +84,7 @@ class MaaSStorageManager(private val context: Context) {
         { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
     fun createBackupSnapshot(): File {
+        ensureDirs()
         val timestamp = SimpleDateFormat(
             "yyyyMMdd_HHmmss",
             Locale.getDefault()

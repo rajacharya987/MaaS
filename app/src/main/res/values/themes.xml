@@ -2,5 +2,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.Maas"
-        parent="android:Theme.Material.Light.NoActionBar" />
+        parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF090D12</item>
+        <item name="android:colorBackground">#FF090D12</item>
+    </style>
 </resources>

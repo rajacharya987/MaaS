@@ -3,6 +3,9 @@ package com.wiperspace.maas.engine
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 data class QueryResult(
     val success: Boolean,
@@ -33,10 +36,23 @@ data class DatabaseCredentials(
 class LocalDatabaseManager(private val context: Context, private val storageManager: MaaSStorageManager) {
     private val prefs = context.getSharedPreferences("maas_db_prefs", Context.MODE_PRIVATE)
     private val redisStore = java.util.concurrent.ConcurrentHashMap<String, RedisEntry>()
+    private val ioScope = CoroutineScope(Dispatchers.IO)
+    @Volatile
+    private var dbInitialized = false
 
     init {
+        ioScope.launch {
+            ensureInitialized()
+        }
+    }
+
+    @Synchronized
+    private fun ensureInitialized() {
+        if (dbInitialized) return
+        storageManager.ensureDirs()
         ensurePasswordExists()
         initDefaultDatabase()
+        dbInitialized = true
     }
 
     private fun ensurePasswordExists(): String {
@@ -151,13 +167,14 @@ class LocalDatabaseManager(private val context: Context, private val storageMana
                     );
                     """.trimIndent()
                 )
-                db.execSQL("INSERT INTO users (name, email) VALUES ('Adminstrator', 'admin@wiperspace.com');")
+                db.execSQL("INSERT INTO users (name, email) VALUES ('Adminstrator', 'admin@example.com');")
                 db.close()
             } catch (_: Exception) {}
         }
     }
 
     fun getTables(dbName: String): List<String> {
+        ensureInitialized()
         val dbFile = File(storageManager.databasesDir, dbName)
         if (!dbFile.exists()) return emptyList()
         val tables = mutableListOf<String>()
@@ -177,6 +194,7 @@ class LocalDatabaseManager(private val context: Context, private val storageMana
     }
 
     fun executeSql(dbName: String, sql: String): QueryResult {
+        ensureInitialized()
         val startTime = System.currentTimeMillis()
         val cleanName = File(dbName).name.replace("[^a-zA-Z0-9._-]".toRegex(), "")
         val safeName = if (cleanName.endsWith(".db") || cleanName.endsWith(".sqlite")) cleanName else "$cleanName.db"
@@ -265,6 +283,7 @@ class LocalDatabaseManager(private val context: Context, private val storageMana
     }
 
     fun listDatabases(): List<String> {
+        ensureInitialized()
         return storageManager.databasesDir.listFiles { file -> file.extension == "db" || file.extension == "sqlite" }
             ?.map { it.name } ?: emptyList()
     }

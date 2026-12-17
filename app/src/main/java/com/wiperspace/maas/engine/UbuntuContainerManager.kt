@@ -43,14 +43,16 @@ class UbuntuContainerManager(
 
     private val _ubuntuState = MutableStateFlow(
         UbuntuState(
-            isInstalled = isUbuntuInstalled(),
+            isInstalled = false,
             rootfsPath = ubuntuDir.absolutePath
         )
     )
     val ubuntuState: StateFlow<UbuntuState> = _ubuntuState.asStateFlow()
 
     init {
-        refreshState()
+        scope.launch(Dispatchers.IO) {
+            refreshState()
+        }
     }
 
     fun isUbuntuInstalled(): Boolean {

@@ -74,7 +74,7 @@ data class TemplateItem(
     val title: String,
     val subtitle: String,
     val defaultPort: String,
-    val isCellixIcon: Boolean = false,
+    val isMaaSIcon: Boolean = false,
     val icon: ImageVector? = null
 )
 
@@ -135,7 +135,7 @@ fun DeployWizardScreen(
             title = "PHP 8 + MariaDB",
             subtitle = "PHP 8.2 - SQL - FullStack",
             defaultPort = "8000",
-            isCellixIcon = true
+            isMaaSIcon = true
         ),
         TemplateItem(
             type = ServiceType.STATIC_WEB,
@@ -221,7 +221,7 @@ fun DeployWizardScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.SpaceBetween
                             ) {
-                                if (template.isCellixIcon) {
+                                if (template.isMaaSIcon) {
                                     Image(
                                         painter = painterResource(id = R.drawable.ic_cellix_mark),
                                         contentDescription = null,
@@ -359,7 +359,7 @@ fun DeployWizardScreen(
                                     ingressMode = "custom"
                                     enableTunnel = true
                                     val safeName = projectName.lowercase().filter { it.isLetterOrDigit() || it == '-' }.ifBlank { "app" }
-                                    domain = "$safeName.cellix.cloud"
+                                    domain = "$safeName.maas.cloud"
                                 }
                                 .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center
