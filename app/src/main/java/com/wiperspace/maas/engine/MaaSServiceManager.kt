@@ -48,6 +48,8 @@ class MaaSServiceManager (
         private set
     var onLaunchWorkload: ((ServiceItem) -> Unit)? = null
     var onStopWorkload: ((ServiceItem) -> Unit)? = null
+    var onServiceStarted: ((ServiceItem) -> Unit)? = null
+    var onServiceStopped: ((ServiceItem) -> Unit)? = null
 
     init {
         val loaded = loadSavedServices()
@@ -251,6 +253,7 @@ class MaaSServiceManager (
         if (current.status == ServiceStatus.ONLINE) return
 
         updateServiceStatus(id, ServiceStatus.STARTING)
+        onServiceStarted?.invoke(current)
         logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.INFO, message = "Starting service ${current.name} on port ${current.port}..."))
 
         var tunnelUrl: String? = current.tunnelUrl
@@ -353,6 +356,7 @@ class MaaSServiceManager (
         runningSockets.remove(id)
 
         onStopWorkload?.invoke(current)
+        onServiceStopped?.invoke(current)
         updateServiceStatus(id, ServiceStatus.STOPPED)
         logCallback(LogEntry(serviceId = id, serviceName = current.name, level = LogLevel.WARN, message = "Service ${current.name} stopped."))
     }

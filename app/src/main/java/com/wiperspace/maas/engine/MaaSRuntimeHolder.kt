@@ -1,6 +1,10 @@
 package com.wiperspace.maas.engine
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +15,7 @@ import com.wiperspace.maas.model.LogLevel
 import com.wiperspace.maas.model.ServiceStatus
 import com.wiperspace.maas.model.SystemMetrics
 import com.wiperspace.maas.model.TerminalTab
+import com.wiperspace.maas.service.MaaSDaemonService
 import com.wiperspace.maas.ui.terminal.TerminalTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Process-scoped singleton holding the MaaS server runtime, services, tunnels,
@@ -32,9 +38,16 @@ class MaaSRuntimeHolder private constructor(private val appContext: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val storageManager = MaaSStorageManager(appContext)
+    val keepAliveManager = KeepAliveManager(appContext)
     val tunnelManager = CloudflareTunnelManager(appContext)
     val metricsCollector = SystemMetricsCollector(appContext)
+
     val dbManager = LocalDatabaseManager(appContext, storageManager)
+
+    private val desiredOnlineServiceids = ConcurrentHashMap.newKeySet<String>()
+    private var internetResumeJob: Job? = null
+    private var wasInternetAvailable = false
+    private var networkCallbackRegistered = false
 
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
@@ -87,6 +100,17 @@ class MaaSRuntimeHolder private constructor(private val appContext: Context) {
 
     init {
         addLog(LogEntry(level = LogLevel.SYSTEM, message = "MaaS Cloud Control Plane initializing..."))
+        serviceManager.onServiceStarted = {
+            service ->
+            desiredOnlineServiceids.add(service.id)
+        }
+        serviceManager.onServiceStopped = {
+            service ->
+            desiredOnlineServiceids.remove(service.id)
+        }
+        registerNetworkMonitor()
+        startKeepAliveWatchdog()
+
         scope.launch {
             embeddedWebServer.start()
         }
@@ -134,6 +158,58 @@ class MaaSRuntimeHolder private constructor(private val appContext: Context) {
             if (current.size > 200) current.removeAt(0)
             current.add(entry)
             _logs.value = current
+        }
+    }
+
+    fun activateKeepAliveForProject(projectName: String) {
+        val current  = keepAliveManager.settings.value
+        if (!current.autoActivateOnProjectStart) return
+        if (!current.force24HourRun) {
+            keepAliveManager.setForce24HourRun(true)
+            addLog(
+                LogEntry(
+                    level = LogEntry.SUCCESS,
+                    message = "Force 24h run auto-enabled for project '$projectName'"
+                )
+            )
+        }
+        ensureDaemonProtected()
+    }
+
+    fun ensureDaemonProtected() {
+        isDaemonRunning.value = true
+        try {
+            MaaSDaemonService.refresh(appContext)
+        } catch (_: Exception) {
+            try {
+                MaaSDaemonService.start(appContext)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun checkCurrentInternetAvailable(): Boolean {
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val activeNetwork = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun registerNetworkMonitor() {
+        if (networkCallbackRegistered)
+            return
+        try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val initialOnline = checkCurrentInternetAvailable()
+            wasInternetAvailable =
+            initialOnline keepAliveManager.setIntervalAvailable(initialOnline)
+
+            val request =
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
         }
     }
 
