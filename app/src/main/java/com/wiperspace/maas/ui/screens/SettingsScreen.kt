@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -55,14 +56,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wiperspace.maas.engine.CloudflareConfig
+import com.wiperspace.maas.engine.KeepAliveSettings
 import com.wiperspace.maas.engine.TermuxSDKState
 import com.wiperspace.maas.engine.TunnelInfo
 import com.wiperspace.maas.engine.TunnelMode
@@ -102,7 +110,28 @@ fun SettingsScreen(viewModel: MaaSViewModel) {
     val tunnelInfo by viewModel.tunnelInfo.collectAsState()
     val logs by viewModel.logs.collectAsState()
     val ubuntuState by viewModel.ubuntuState.collectAsState()
-    var activeDetailSheet by remember { mutableStateOf<String?>(null) } // "termux", "ubuntu", "tunnel", "logs"
+    val keepAliveSettings by viewModel.keepAliveSettings.collectAsState()
+    val isInternetAvailable by viewModel.isInternetAvailable.collectAsState()
+    var isBatteryOptimized by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } else true
+        )
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                isBatteryOptimized = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    var activeDetailSheet by remember { mutableStateOf<String?>("keepalive") } // "keepalive", "termux", "ubuntu", "tunnel", "logs"
 
     Column(
         modifier = Modifier
@@ -193,6 +222,19 @@ fun SettingsScreen(viewModel: MaaSViewModel) {
                 SettingDivider()
 
                 SettingItemRow(
+                    icon = Icons.Default.Security,
+                    title = "24h Keep-Alive & Auto-Resume",
+                    subtitle = buildString {
+                        append(if (isInternetAvailable) "Internet connected" else "Offline - waiting for Wi-Fi")
+                        if (keepAliveSettings.resumeOnInternet) append(" • Auto-resume on")
+                    },
+                    badgeText = if (keepAliveSettings.force24HourRun) "24h On" else "Off",
+                    hasChevron = true,
+                    onClick = { activeDetailSheet = if (activeDetailSheet == "keepalive") null else "keepalive" }
+                )
+                SettingDivider()
+
+                SettingItemRow(
                     icon = Icons.Default.Storage,
                     title = "Backup & Logs",
                     subtitle = "Snapshots and system logs",
@@ -242,6 +284,15 @@ fun SettingsScreen(viewModel: MaaSViewModel) {
         Spacer(modifier = Modifier.height(20.dp))
 
         when (activeDetailSheet) {
+            "keepalive" -> {
+                BackgroundHostingSection(
+                    viewModel = viewModel,
+                    keepAliveSettings = keepAliveSettings,
+                    isInternetAvailable = isInternetAvailable,
+                    isBatteryOptimized = isBatteryOptimized
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
             "termux" -> {
                 TermuxSubsystemSection(
                     sdkState = sdkState,
@@ -1604,7 +1655,12 @@ private fun CloudflareTunnelSection(
 }
 
 @Composable
-private fun BackgroundHostingSection(isBatteryOptimized: Boolean) {
+private fun BackgroundHostingSection(
+    viewModel: MaaSViewModel,
+    keepAliveSettings: KeepAliveSettings,
+    isInternetAvailable: Boolean,
+    isBatteryOptimized: Boolean
+) {
     val context = LocalContext.current
 
     Box(
@@ -1615,19 +1671,110 @@ private fun BackgroundHostingSection(isBatteryOptimized: Boolean) {
             .border(1.dp, MaaSSurfaceBorder, RoundedCornerShape(10.dp))
             .padding(14.dp)
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(imageVector = Icons.Default.Security, contentDescription = null, tint = MaaSWhite, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "24/7 Background Hosting",
-                    color = MaaSWhite,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(imageVector = Icons.Default.Security, contentDescription = null, tint = MaaSEmerald, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "24/7 Background Hosting",
+                        color = MaaSWhite,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50.dp))
+                        .background(if (isInternetAvailable) Color(0xFF132B1F) else Color(0xFF2B2111))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (isInternetAvailable) "Online" else "No Internet",
+                        color = if (isInternetAvailable) MaaSEmerald else MaaSAmber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Force 24-Hour Continuous Run", color = MaaSWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Holds WakeLock, Wi-Fi Lock & auto-restarts daemon after reboot or OS idle.",
+                        color = MaaSTextDim,
+                        fontSize = 10.sp
+                    )
+                }
+                Switch(
+                    checked = keepAliveSettings.force24HourRun,
+                    onCheckedChange = { viewModel.setForce24HourRun(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = MaaSEmerald
+                    )
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Auto-Resume When Internet Connects", color = MaaSWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (keepAliveSettings.desiredTunnelActive && keepAliveSettings.lastTunnelPort > 0) {
+                            "Tracking :${keepAliveSettings.lastTunnelPort} (${keepAliveSettings.lastTunnelServiceName.ifBlank { "web" }}) • Resumes: ${keepAliveSettings.resumeCount}"
+                        } else {
+                            "Automatically reconnects website tunnels when Wi-Fi or data returns."
+                        },
+                        color = MaaSTextDim,
+                        fontSize = 10.sp
+                    )
+                }
+                Switch(
+                    checked = keepAliveSettings.resumeOnInternet,
+                    onCheckedChange = { viewModel.setResumeOnInternet(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = MaaSEmerald
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Auto-Protect on Project Start", color = MaaSWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Automatically enables 24h mode whenever you deploy or expose a website.",
+                        color = MaaSTextDim,
+                        fontSize = 10.sp
+                    )
+                }
+                Switch(
+                    checked = keepAliveSettings.autoActivateOnProjectStart,
+                    onCheckedChange = { viewModel.setAutoActivateOnProjectStart(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = MaaSEmerald
+                    )
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1637,7 +1784,7 @@ private fun BackgroundHostingSection(isBatteryOptimized: Boolean) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Battery Optimization", color = MaaSWhite, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = if (isBatteryOptimized) "Whitelisted (unrestricted background execution)" else "Restricted (Android may suspend workloads)",
+                        text = if (isBatteryOptimized) "Whitelisted (unrestricted background execution)" else "Restricted (Android may suspend workloads after 5 min)",
                         color = MaaSTextDim,
                         fontSize = 10.sp
                     )
@@ -1660,6 +1807,22 @@ private fun BackgroundHostingSection(isBatteryOptimized: Boolean) {
                         Text(text = "Exempt", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+
+            Button(
+                onClick = {
+                    viewModel.resumeHostedWorkloadsNow()
+                    Toast.makeText(context, "Checking & resuming hosted workloads and tunnel...", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp),
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF132B1F), contentColor = MaaSEmerald)
+            ) {
+                Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(text = "Resume Services & Tunnel Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

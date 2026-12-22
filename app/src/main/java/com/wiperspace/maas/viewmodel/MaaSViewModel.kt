@@ -15,6 +15,7 @@ import com.wiperspace.maas.engine.DatabaseCredentials
 import com.wiperspace.maas.engine.DirectTermuxSDK
 import com.wiperspace.maas.engine.EC2EnvironmentStatus
 import com.wiperspace.maas.engine.EmbeddedWebServer
+import com.wiperspace.maas.engine.KeepAliveSettings
 import com.wiperspace.maas.engine.LocalDatabaseManager
 import com.wiperspace.maas.engine.MaaSRuntimeHolder
 import com.wiperspace.maas.engine.MaaSServiceManager
@@ -145,6 +146,9 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isDaemonRunning = runtime.isDaemonRunning
     val isDaemonRunning: StateFlow<Boolean> = _isDaemonRunning.asStateFlow()
+
+    val keepAliveSettings: StateFlow<KeepAliveSettings> = runtime.keepAliveManager.settings
+    val isInternetAvailable: StateFlow<Boolean> = runtime.keepAliveManager.isInternetAvailable
 
     private val _lastSqlResult = MutableStateFlow<QueryResult?>(null)
     val lastSqlResult: StateFlow<QueryResult?> = _lastSqlResult.asStateFlow()
@@ -462,6 +466,39 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
         if (_isDaemonRunning.value) stopDaemon() else startDaemon()
     }
 
+    fun setForce24HourRun(enabled: Boolean) {
+        runtime.keepAliveManager.setForce24HourRun(enabled)
+        if (enabled) {
+            runtime.ensureDaemonProtected()
+        } else {
+            MaaSDaemonService.refresh(getApplication())
+        }
+        addLog(
+            LogEntry(
+                level = if (enabled) LogLevel.SUCCESS else LogLevel.INFO,
+                message = "24-hour continuous hosting ${if (enabled) "enabled" else "disabled"}"
+            )
+        )
+    }
+
+    fun setResumeOnInternet(enabled: Boolean) {
+        runtime.keepAliveManager.setResumeOnInternet(enabled)
+        addLog(
+            LogEntry(
+                level = LogLevel.INFO,
+                message = "Auto-resume when internet connects ${if (enabled) "enabled" else "disabled"}"
+            )
+        )
+    }
+
+    fun setAutoActivateOnProjectStart(enabled: Boolean) {
+        runtime.keepAliveManager.setAutoActivateOnProjectStart(enabled)
+    }
+
+    fun resumeHostedWorkloadsNow() {
+        runtime.resumeDesiredRuntime("manual_resume")
+    }
+
     fun startService(id: String) {
         serviceManager.startService(id)
     }
@@ -489,65 +526,11 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun launchWorkloadProcess(service: ServiceItem) {
-        val launcher = ubuntuManager.launcherScript.absolutePath
-        when (service.type) {
-            ServiceType.PHP_APP -> {
-                val dir = if (service.directoryPath.isNotBlank()) service.directoryPath else "${storageManager.sitesDir.absolutePath}/${service.name}"
-                val cmd = "nohup php -S 0.0.0.0:${service.port} -t \"$dir\" >/dev/null 2>&1 &"
-                directTermuxSDK.execute("nohup $launcher -c '$cmd' >/dev/null 2>&1 &")
-            }
-            ServiceType.MARIADB_SQL -> {
-                if (File(ubuntuManager.ubuntuDir, "root/start_mariadb.sh").exists()) {
-                    directTermuxSDK.execute("nohup $launcher -c '/root/start_mariadb.sh' >/dev/null 2>&1 &")
-                } else {
-                    val cmd = "mkdir -p /run/mysqld /var/run/mysqld /tmp && chmod 777 /run/mysqld /var/run/mysqld /tmp && nohup mariadbd --user=mysql --datadir=/var/lib/mysql --port=3306 --skip-grant-tables >/dev/null 2>&1 &"
-                    directTermuxSDK.execute("nohup $launcher -c '$cmd' >/dev/null 2>&1 &")
-                }
-            }
-            ServiceType.NODE_API -> {
-                val siteDir = File(service.directoryPath.ifBlank { "${storageManager.sitesDir.absolutePath}/${service.name}" })
-                val serverJs = File(siteDir, "server.js")
-                if (serverJs.exists()) {
-                    directTermuxSDK.execute("nohup node \"${serverJs.absolutePath}\" >/dev/null 2>&1 &")
-                }
-            }
-            ServiceType.PYTHON_WORKER -> {
-                val siteDir = File(service.directoryPath.ifBlank { "${storageManager.sitesDir.absolutePath}/${service.name}" })
-                val appPy = File(siteDir, "app.py")
-                if (appPy.exists()) {
-                    directTermuxSDK.execute("nohup python3 \"${appPy.absolutePath}\" >/dev/null 2>&1 &")
-                }
-            }
-            else -> {
-                if (service.port == 3306) {
-                    val cmd = "mkdir -p /run/mysqld /var/run/mysqld /tmp && chmod 777 /run/mysqld /var/run/mysqld /tmp && nohup mariadbd --user=mysql --datadir=/var/lib/mysql --port=3306 --skip-grant-tables >/dev/null 2>&1 &"
-                    directTermuxSDK.execute("$launcher -c '$cmd'")
-                }
-            }
-        }
+        runtime.launchWorkloadProcess(service)
     }
 
     fun stopWorkloadProcess(service: ServiceItem) {
-        val launcher = ubuntuManager.launcherScript.absolutePath
-        when (service.type) {
-            ServiceType.PHP_APP -> {
-                directTermuxSDK.execute("$launcher -c 'pkill -f \"php -S.*:${service.port}\"'")
-            }
-            ServiceType.MARIADB_SQL -> {
-                directTermuxSDK.execute("$launcher -c 'pkill -f mariadbd'")
-            }
-            ServiceType.NODE_API -> {
-                directTermuxSDK.execute("pkill -f \"node.*${service.name}\"")
-            }
-            ServiceType.PYTHON_WORKER -> {
-                directTermuxSDK.execute("pkill -f \"python3.*${service.name}\"")
-            }
-            else -> {
-                if (service.port == 3306) {
-                    directTermuxSDK.execute("$launcher -c 'pkill -f mariadbd'")
-                }
-            }
-        }
+        runtime.stopWorkloadProcess(service)
     }
 
     private fun dispatchTermuxBridgeCommand(command: String): Boolean {
@@ -757,9 +740,15 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
         }?.port ?: 8080
         val effectiveName = serviceName ?: services.value.firstOrNull { it.port == effectivePort }?.name ?: "Web Engine"
         val cfg = tunnelManager.config.value
-        val url = if (cfg.mode == TunnelMode.CUSTOM_DOMAIN &&
+        val isCustom = cfg.mode == TunnelMode.CUSTOM_DOMAIN &&
             (cfg.customDomain.isNotBlank() || cfg.tunnelToken.isNotBlank())
-        ) {
+        runtime.recordTunnelIntent(
+            port = effectivePort,
+            serviceName = effectiveName,
+            mode = if (isCustom) TunnelMode.CUSTOM_DOMAIN else TunnelMode.QUICK_TUNNEL,
+            customDomain = if (isCustom) cfg.customDomain else null
+        )
+        val url = if (isCustom) {
             tunnelManager.startCustomTunnel(effectivePort, effectiveName, directTermuxSDK) { addLog(it) }
         } else {
             tunnelManager.startQuickTunnel(effectivePort, effectiveName, directTermuxSDK) { addLog(it) }
@@ -773,6 +762,12 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun startQuickTunnelForPort(targetPort: Int, serviceName: String? = null): String {
         val effectiveName = serviceName ?: services.value.firstOrNull { it.port == targetPort }?.name ?: "service-$targetPort"
+        runtime.recordTunnelIntent(
+            port = targetPort,
+            serviceName = effectiveName,
+            mode = TunnelMode.QUICK_TUNNEL,
+            customDomain = null
+        )
         val url = tunnelManager.startQuickTunnel(targetPort, effectiveName, directTermuxSDK) { addLog(it) }
         serviceManager.updateTunnelUrlForPort(targetPort, url)
         addLog(LogEntry(level = LogLevel.SUCCESS, message = "Quick Tunnel initiated for $effectiveName (:$targetPort): $url"))
@@ -784,9 +779,16 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun startCustomTunnelForPort(targetPort: Int, serviceName: String? = null, domain: String? = null): String {
         val effectiveName = serviceName ?: services.value.firstOrNull { it.port == targetPort }?.name ?: "service-$targetPort"
+        val effectiveDomain = domain?.takeIf { it.isNotBlank() } ?: tunnelManager.config.value.customDomain
         if (!domain.isNullOrBlank()) {
             serviceManager.updateCustomDomainForPort(targetPort, domain)
         }
+        runtime.recordTunnelIntent(
+            port = targetPort,
+            serviceName = effectiveName,
+            mode = TunnelMode.CUSTOM_DOMAIN,
+            customDomain = effectiveDomain
+        )
         val url = tunnelManager.startCustomTunnel(targetPort, effectiveName, directTermuxSDK) { addLog(it) }
         val liveUrl = if (!domain.isNullOrBlank()) "https://$domain" else url
         serviceManager.updateTunnelUrlForPort(targetPort, liveUrl)
@@ -811,8 +813,9 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopCloudflareTunnel() {
+        runtime.clearTunnelIntent()
         tunnelManager.stopTunnel(directTermuxSDK) { addLog(it) }
-        serviceManager.clearAllTunnelUrls()
+        serviceManager.clearAllTunnelUrls(clearPublicFlag = true)
         addLog(LogEntry(level = LogLevel.INFO, message = "Cloudflare tunnel stopped"))
     }
 
@@ -846,8 +849,15 @@ class MaaSViewModel(application: Application) : AndroidViewModel(application) {
             onProgress = onProgress,
             onComplete = { success, liveUrl, msg ->
                 if (success && liveUrl != null) {
-                    serviceManager.updateCustomDomainForPort(targetPort, liveUrl.removePrefix("https://"))
+                    val hostOnly = liveUrl.removePrefix("https://")
+                    serviceManager.updateCustomDomainForPort(targetPort, hostOnly)
                     serviceManager.updateTunnelUrlForPort(targetPort, liveUrl)
+                    runtime.recordTunnelIntent(
+                        port = targetPort,
+                        serviceName = serviceName ?: hostOnly,
+                        mode = TunnelMode.CUSTOM_DOMAIN,
+                        customDomain = hostOnly
+                    )
                     addLog(LogEntry(level = LogLevel.SUCCESS, message = "Custom domain deployed & active: $liveUrl (Port :$targetPort)"))
                 } else {
                     addLog(LogEntry(level = LogLevel.ERROR, message = "Custom domain deploy failed: $msg"))

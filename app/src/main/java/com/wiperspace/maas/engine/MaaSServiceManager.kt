@@ -44,12 +44,16 @@ class MaaSServiceManager (
 
     private val runningSockets = ConcurrentHashMap<String, ServerSocket> ()
     private val runningJobs = ConcurrentHashMap<String, Job> ()
+    private val _initiallySavedOnlineIds = mutableSetOf<String>()
+    val initiallySavedOnlineIds: Set<String>
+        get() = _initiallySavedOnlineIds.toSet()
     var totalRequestsCount: Long =0L
         private set
     var onLaunchWorkload: ((ServiceItem) -> Unit)? = null
     var onStopWorkload: ((ServiceItem) -> Unit)? = null
     var onServiceStarted: ((ServiceItem) -> Unit)? = null
     var onServiceStopped: ((ServiceItem) -> Unit)? = null
+    var onTunnelStarted: ((port: Int, serviceName: String, mode: TunnelMode, customDomain: String?) -> Unit)? = null
 
     init {
         val loaded = loadSavedServices()
@@ -57,8 +61,15 @@ class MaaSServiceManager (
             _services.value = loaded
         } else {
             seedInitialService()
+            _services.value.filter { it.status == ServiceStatus.ONLINE }.forEach {
+                _initiallySavedOnlineIds.add(it.id)
+            }
             persistServices()
         }
+    }
+
+    fun hasActiveSocket(id: String): Boolean {
+        return runningSockets.containsKey(id) || runningJobs[id]?.isActive == true
     }
     fun  isPortListening(port: Int): Boolean{
         return try {
@@ -137,6 +148,10 @@ class MaaSServiceManager (
                 }
                 val type = try { ServiceType.valueOf(obj.optString("type", ServiceType.CUSTOM.name)) } catch (_: Exception) { ServiceType.CUSTOM }
                 val savedStatus = try { ServiceStatus.valueOf(obj.optString("status", ServiceStatus.STOPPED.name)) } catch (_: Exception) { ServiceStatus.STOPPED }
+                val id = obj.optString("id", "srv_$port")
+                if (savedStatus == ServiceStatus.ONLINE) {
+                    _initiallySavedOnlineIds.add(id)
+                }
                 val effectiveStatus = if (savedStatus == ServiceStatus.ONLINE && isPortListening(port)) {
                     ServiceStatus.ONLINE
                 } else {
@@ -156,7 +171,7 @@ class MaaSServiceManager (
                 } ?: emptyList()
 
                 ServiceItem(
-                    id = obj.optString("id", "srv_$port"),
+                    id = id,
                     name = name,
                     description = obj.optString("description", ""),
                     type = type,
@@ -259,7 +274,15 @@ class MaaSServiceManager (
         var tunnelUrl: String? = current.tunnelUrl
         if (current.isPublicTunnel) {
             val cfg = tunnelManager.config.value
-            tunnelUrl = if (cfg.mode == com.wiperspace.maas.engine.TunnelMode.CUSTOM_DOMAIN && (cfg.customDomain.isNotBlank() || cfg.tunnelToken.isNotBlank())) {
+            val isCustom = cfg.mode == TunnelMode.CUSTOM_DOMAIN &&
+                (cfg.customDomain.isNotBlank() || cfg.tunnelToken.isNotBlank())
+            onTunnelStarted?.invoke(
+                current.port,
+                current.name,
+                if (isCustom) TunnelMode.CUSTOM_DOMAIN else TunnelMode.QUICK_TUNNEL,
+                if (isCustom) cfg.customDomain else null
+            )
+            tunnelUrl = if (isCustom) {
                 tunnelManager.startCustomTunnel(current.port, current.name, logCallback = logCallback)
             } else {
                 tunnelManager.startQuickTunnel(current.port, current.name, logCallback = logCallback)
@@ -574,9 +597,12 @@ class MaaSServiceManager (
         persistServices()
     }
 
-    fun clearAllTunnelUrls() {
+    fun clearAllTunnelUrls(clearPublicFlag: Boolean = true) {
         _services.value = _services.value.map {
-            it.copy(tunnelUrl = null, isPublicTunnel = false)
+            it.copy(
+                tunnelUrl = null,
+                isPublicTunnel = if (clearPublicFlag) false else it.isPublicTunnel
+            )
         }
         persistServices()
     }
@@ -636,6 +662,7 @@ class MaaSServiceManager (
             _services.value = _services.value.map { if (it.port == port) service else it }
         }
         persistServices()
+        onServiceStarted?.invoke(service)
         logCallback(LogEntry(
             serviceId = service.id,
             serviceName = service.name,

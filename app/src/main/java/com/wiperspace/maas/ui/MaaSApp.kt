@@ -79,6 +79,8 @@ fun MaaSLogo(modifier: Modifier = Modifier) {
 fun MaaSApp(viewModel: MaaSViewModel) {
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
     val isDaemonRunning by viewModel.isDaemonRunning.collectAsState()
+    val keepAliveSettings by viewModel.keepAliveSettings.collectAsState()
+    val isInternetAvailable by viewModel.isInternetAvailable.collectAsState()
     val tunnelInfo by viewModel.tunnelInfo.collectAsState()
     val services by viewModel.services.collectAsState()
     var showNotificationDialog by rememberSaveable { mutableStateOf(false) }
@@ -97,6 +99,8 @@ fun MaaSApp(viewModel: MaaSViewModel) {
     if (showNotificationDialog) {
         MaaSNotificationDialog(
             isDaemonRunning = isDaemonRunning,
+            isForce24Hour = keepAliveSettings.force24HourRun,
+            isInternetAvailable = isInternetAvailable,
             tunnelUrl = tunnelInfo.publicUrl,
             servicesCount = services.size,
             runningCount = services.count { it.status.name == "ONLINE" },
@@ -291,6 +295,8 @@ fun MaaSApp(viewModel: MaaSViewModel) {
 @Composable
 fun MaaSNotificationDialog(
     isDaemonRunning: Boolean,
+    isForce24Hour: Boolean = true,
+    isInternetAvailable: Boolean = true,
     tunnelUrl: String?,
     servicesCount: Int,
     runningCount: Int,
@@ -330,8 +336,12 @@ fun MaaSNotificationDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 NotificationItemCard(
-                    title = if (isDaemonRunning) "Cloud Daemon Active" else "Cloud Daemon Standby",
-                    description = if (isDaemonRunning) "MaaS background process runner & monitor are active." else "Tap toggle in settings to enable 24/7 background mode.",
+                    title = if (isDaemonRunning && isForce24Hour) "24h Cloud Daemon Protected" else if (isDaemonRunning) "Cloud Daemon Active" else "Cloud Daemon Standby",
+                    description = if (isDaemonRunning) {
+                        if (isForce24Hour) "WakeLock, Wi-Fi Lock & auto-resume after disconnect/reboot are enabled." else "MaaS background process runner & monitor are active."
+                    } else {
+                        "Tap toggle in settings to enable 24/7 background mode."
+                    },
                     isSuccess = isDaemonRunning
                 )
 
@@ -343,7 +353,11 @@ fun MaaSNotificationDialog(
 
                 NotificationItemCard(
                     title = "Cloudflare Edge Tunnel",
-                    description = if (!tunnelUrl.isNullOrBlank()) "Public domain active: $tunnelUrl" else "No public edge tunnel active. Expose workloads via Services tab.",
+                    description = when {
+                        !tunnelUrl.isNullOrBlank() -> "Public domain active: $tunnelUrl"
+                        !isInternetAvailable -> "Internet disconnected. Tunnel will auto-resume when Wi-Fi/data reconnects."
+                        else -> "No public edge tunnel active. Expose workloads via Services tab."
+                    },
                     isSuccess = !tunnelUrl.isNullOrBlank()
                 )
             }
